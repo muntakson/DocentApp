@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DocentApp</string>
+    <string name="docent_mode">Docent Mode</string>
+    <string name="dashboard_mode">Dashboard</string>
+    <string name="enter_password">Enter Admin Password</string>
+    <string name="password_hint">Password</string>
+    <string name="cancel">Cancel</string>
+    <string name="ok">OK</string>
+    <string name="wrong_password">Wrong password</string>
+    <string name="start_docent">Start Docent</string>
+    <string name="mqtt_settings">MQTT Settings</string>
+    <string name="http_settings">HTTP API Settings</string>
+    <string name="broker">Broker</string>
+    <string name="port">Port</string>
+    <string name="connect">Connect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="get_status">Get Status</string>
+    <string name="debug_console">Debug Console</string>
+    <string name="ip_address">IP Address</string>
+</resources>

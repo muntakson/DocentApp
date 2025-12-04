@@ -1,0 +1,20 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# IDE
+.idea/
+*.iml
+local.properties
+
+# APK files
+*.apk
+*.aab
+
+# Generated files
+*.hprof
+
+# OS
+.DS_Store
+Thumbs.db
