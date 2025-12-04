@@ -18,6 +18,9 @@ on:
         required: false
         default: 'New release'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
