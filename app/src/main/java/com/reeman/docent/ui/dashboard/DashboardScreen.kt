@@ -13,6 +13,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -55,6 +57,11 @@ import com.reeman.docent.data.RouteState
 import com.reeman.docent.data.RouteInfo
 import com.reeman.docent.data.ChatbotState
 import com.reeman.docent.data.ChatMessage
+import com.reeman.docent.data.TtsProvider
+import com.reeman.docent.data.GoogleTtsVoice
+import com.reeman.docent.data.UpdateState
+import com.reeman.docent.data.RedlineState
+import com.reeman.docent.data.RedlineInfo
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
@@ -74,11 +81,13 @@ fun DashboardScreen(
     messageBoxText: String,
     bannerContents: String,
     showMessageBox: Boolean,
+    showBanner: Boolean,
     usePassword: Boolean,
     adminPassword: String,
     onMessageBoxChange: (String) -> Unit,
     onBannerContentsChange: (String) -> Unit,
     onShowMessageBoxChange: (Boolean) -> Unit,
+    onShowBannerChange: (Boolean) -> Unit,
     onUsePasswordChange: (Boolean) -> Unit,
     onAdminPasswordChange: (String) -> Unit,
     onSaveDocentText: () -> Unit,
@@ -135,6 +144,7 @@ fun DashboardScreen(
     onSpeak: (String) -> Unit,
     onSaveZones: () -> Unit,
     onLoadZones: () -> Unit,
+    onResetZones: () -> Unit,
     onToggleZoneListCollapsed: () -> Unit,
     onPlayZoneVideo: (String) -> Unit,
     onStopZoneVideo: () -> Unit,
@@ -165,10 +175,40 @@ fun DashboardScreen(
     onSendChatMessage: (String) -> Unit,
     onClearChatHistory: () -> Unit,
     onClearChatbotDebugLog: () -> Unit,
-    onStopChatbotSpeaking: () -> Unit
+    onStopChatbotSpeaking: () -> Unit,
+    // TTS settings
+    onSetTtsProvider: (TtsProvider) -> Unit,
+    onSetGoogleCloudApiKey: (String) -> Unit,
+    onSetTtsVoice: (GoogleTtsVoice) -> Unit,
+    onSetTtsSpeakingSpeed: (Float) -> Unit,
+    onTestTts: () -> Unit,
+    // OTA Update
+    updateState: UpdateState,
+    onCheckForUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onClearUpdateError: () -> Unit,
+    onSetGithubPat: (String) -> Unit,
+    // Redline (Virtual Wall) tab
+    redlineState: RedlineState,
+    onLoadRedlineMapAndPoints: () -> Unit,
+    onLoadRedlines: () -> Unit,
+    onStartRedlinePoseTracking: () -> Unit,
+    onStopRedlinePoseTracking: () -> Unit,
+    onSetRedlineEditing: (Boolean) -> Unit,
+    onSetRedlinePoint1: (String?) -> Unit,
+    onSetRedlinePoint2: (String?) -> Unit,
+    onSaveRedline: () -> Unit,
+    onDeleteRedline: (String) -> Unit,
+    onClearRedlineDebugLog: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(0) }
-    val tabs = listOf("Docent", "Comm", "Jog", "Map", "Scan", "Navi", "Zone", "Route", "Chat")
+    val tabs = listOf("Docent", "Comm", "Jog", "Map", "Scan", "Redline", "Navi", "Zone", "Route", "Chat")
+
+    // Menu state
+    var showMenu by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
+    var isHelpExpanded by remember { mutableStateOf(true) }
 
     // Show fullscreen video player at the top level to overlay everything
     if (zoneState.playingVideoUrl != null) {
@@ -186,12 +226,125 @@ fun DashboardScreen(
     ) {
         // App Bar
         TopAppBar(
-            title = { Text("Dashboard", fontWeight = FontWeight.Bold) },
+            title = { Text("Dashboard - 서희봇 관리자용 대시보드", fontWeight = FontWeight.Bold) },
             colors = TopAppBarDefaults.topAppBarColors(
                 containerColor = MaterialTheme.colorScheme.primary,
                 titleContentColor = Color.White
-            )
+            ),
+            actions = {
+                Box {
+                    IconButton(onClick = { showMenu = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Menu",
+                            tint = Color.White
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("About") },
+                            onClick = {
+                                showMenu = false
+                                showAboutDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Help") },
+                            onClick = {
+                                showMenu = false
+                                showHelpDialog = true
+                            }
+                        )
+                    }
+                }
+            }
         )
+
+        // About Dialog
+        if (showAboutDialog) {
+            AlertDialog(
+                onDismissRequest = { showAboutDialog = false },
+                title = { Text("About", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("App Name: Admin's Dashboard for Docent Bot", fontWeight = FontWeight.Medium)
+                        Text("Version: 1.0")
+                        Text("Release Date: 2025-12-05")
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Hardware: Differential wheel with low profile Chassis")
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("More Info: https://robot.aiedus.org")
+                        Text("Email: dnaboylab@gmail.com")
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showAboutDialog = false }) {
+                        Text("OK")
+                    }
+                }
+            )
+        }
+
+        // Help Dialog
+        if (showHelpDialog) {
+            AlertDialog(
+                onDismissRequest = { showHelpDialog = false },
+                title = { Text("Help Messages", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 400.dp)
+                    ) {
+                        // Collapsible header
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isHelpExpanded = !isHelpExpanded }
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Messages from docentbot/help",
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (isHelpExpanded) "▼" else "▶",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        // Collapsible content
+                        AnimatedVisibility(visible = isHelpExpanded) {
+                            val helpText = mqttState.helpMessages.ifEmpty { "(No help messages received yet)" }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 300.dp)
+                                    .border(1.dp, Color.LightGray, RoundedCornerShape(4.dp))
+                                    .padding(8.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = helpText,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showHelpDialog = false }) {
+                        Text("Close")
+                    }
+                }
+            )
+        }
 
         // Tab Row
         ScrollableTabRow(
@@ -214,11 +367,13 @@ fun DashboardScreen(
                 messageBoxText = messageBoxText,
                 bannerContents = bannerContents,
                 showMessageBox = showMessageBox,
+                showBanner = showBanner,
                 usePassword = usePassword,
                 adminPassword = adminPassword,
                 onMessageBoxChange = onMessageBoxChange,
                 onBannerContentsChange = onBannerContentsChange,
                 onShowMessageBoxChange = onShowMessageBoxChange,
+                onShowBannerChange = onShowBannerChange,
                 onUsePasswordChange = onUsePasswordChange,
                 onAdminPasswordChange = onAdminPasswordChange,
                 onSaveDocentText = onSaveDocentText,
@@ -234,7 +389,12 @@ fun DashboardScreen(
                 onHttpIpChange = onHttpIpChange,
                 onHttpIpSave = onHttpIpSave,
                 onClearMqttLog = onClearMqttLog,
-                onClearHttpLog = onClearHttpLog
+                onClearHttpLog = onClearHttpLog,
+                updateState = updateState,
+                onCheckForUpdate = onCheckForUpdate,
+                onDownloadUpdate = onDownloadUpdate,
+                onClearUpdateError = onClearUpdateError,
+                onSetGithubPat = onSetGithubPat
             )
             2 -> JogTab(onJogCommand = onJogCommand)
             3 -> MapTab(
@@ -261,7 +421,20 @@ fun DashboardScreen(
                 onFetchPositions = onFetchPositions,
                 onTogglePointsList = onTogglePointsList
             )
-            5 -> MoveTab(
+            5 -> RedlineTab(
+                redlineState = redlineState,
+                onLoadMapAndPoints = onLoadRedlineMapAndPoints,
+                onLoadRedlines = onLoadRedlines,
+                onStartPoseTracking = onStartRedlinePoseTracking,
+                onStopPoseTracking = onStopRedlinePoseTracking,
+                onSetEditing = onSetRedlineEditing,
+                onSetPoint1 = onSetRedlinePoint1,
+                onSetPoint2 = onSetRedlinePoint2,
+                onSaveRedline = onSaveRedline,
+                onDeleteRedline = onDeleteRedline,
+                onClearDebugLog = onClearRedlineDebugLog
+            )
+            6 -> MoveTab(
                 moveState = moveState,
                 onLoadMapAndPoints = onLoadMoveMapAndPoints,
                 onSelectPoint = onSelectMovePoint,
@@ -274,7 +447,7 @@ fun DashboardScreen(
                 onStartPoseTracking = onStartPoseTracking,
                 onStopPoseTracking = onStopPoseTracking
             )
-            6 -> ZoneTab(
+            7 -> ZoneTab(
                 zoneState = zoneState,
                 onLoadPoints = onLoadZonePoints,
                 onAddZone = onAddZone,
@@ -285,11 +458,12 @@ fun DashboardScreen(
                 onSpeak = onSpeak,
                 onSaveZones = onSaveZones,
                 onLoadZones = onLoadZones,
+                onResetZones = onResetZones,
                 onToggleCollapsed = onToggleZoneListCollapsed,
                 onPlayVideo = onPlayZoneVideo,
                 onStopVideo = onStopZoneVideo
             )
-            7 -> RouteTab(
+            8 -> RouteTab(
                 routeState = routeState,
                 onLoadPoints = onLoadRoutePoints,
                 onLoadMap = onLoadRouteMap,
@@ -308,7 +482,7 @@ fun DashboardScreen(
                 getZoneForPoint = onGetZoneForPoint,
                 isChargingPoint = onIsChargingPoint
             )
-            8 -> ChatbotTab(
+            9 -> ChatbotTab(
                 chatbotState = chatbotState,
                 onSetEnabled = onSetChatbotEnabled,
                 onSetApiKey = onSetGroqApiKey,
@@ -317,7 +491,12 @@ fun DashboardScreen(
                 onSendMessage = onSendChatMessage,
                 onClearHistory = onClearChatHistory,
                 onClearDebugLog = onClearChatbotDebugLog,
-                onStopSpeaking = onStopChatbotSpeaking
+                onStopSpeaking = onStopChatbotSpeaking,
+                onSetTtsProvider = onSetTtsProvider,
+                onSetGoogleCloudApiKey = onSetGoogleCloudApiKey,
+                onSetTtsVoice = onSetTtsVoice,
+                onSetTtsSpeakingSpeed = onSetTtsSpeakingSpeed,
+                onTestTts = onTestTts
             )
         }
     }
@@ -328,11 +507,13 @@ fun DocentTab(
     messageBoxText: String,
     bannerContents: String,
     showMessageBox: Boolean,
+    showBanner: Boolean,
     usePassword: Boolean,
     adminPassword: String,
     onMessageBoxChange: (String) -> Unit,
     onBannerContentsChange: (String) -> Unit,
     onShowMessageBoxChange: (Boolean) -> Unit,
+    onShowBannerChange: (Boolean) -> Unit,
     onUsePasswordChange: (Boolean) -> Unit,
     onAdminPasswordChange: (String) -> Unit,
     onSaveDocentText: () -> Unit,
@@ -385,8 +566,24 @@ fun DocentTab(
             label = { Text("Banner Contents") },
             modifier = Modifier.fillMaxWidth(),
             minLines = 2,
-            maxLines = 3
+            maxLines = 3,
+            enabled = showBanner
         )
+
+        // Show Banner Checkbox
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = showBanner,
+                onCheckedChange = onShowBannerChange
+            )
+            Text(
+                text = "Show Banner",
+                modifier = Modifier.clickable { onShowBannerChange(!showBanner) }
+            )
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -1234,7 +1431,12 @@ fun CommTab(
     onHttpIpChange: (String) -> Unit,
     onHttpIpSave: () -> Unit,
     onClearMqttLog: () -> Unit,
-    onClearHttpLog: () -> Unit
+    onClearHttpLog: () -> Unit,
+    updateState: UpdateState,
+    onCheckForUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onClearUpdateError: () -> Unit,
+    onSetGithubPat: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1260,6 +1462,17 @@ fun CommTab(
             onIpChange = onHttpIpChange,
             onIpSave = onHttpIpSave,
             onClearLog = onClearHttpLog
+        )
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // OTA Update Section
+        UpdateSection(
+            updateState = updateState,
+            onCheckForUpdate = onCheckForUpdate,
+            onDownloadUpdate = onDownloadUpdate,
+            onClearError = onClearUpdateError,
+            onSetGithubPat = onSetGithubPat
         )
     }
 }
@@ -1504,6 +1717,247 @@ fun HttpApiSection(
                         color = Color(0xFF00FF00),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UpdateSection(
+    updateState: UpdateState,
+    onCheckForUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onClearError: () -> Unit,
+    onSetGithubPat: (String) -> Unit
+) {
+    var showPatInput by remember { mutableStateOf(false) }
+    var patInput by remember { mutableStateOf("") }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "OTA Update",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (updateState.hasUpdate) {
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0xFF4CAF50), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Update Available",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Version info
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text("Current Version", fontSize = 12.sp, color = Color.Gray)
+                    Text(
+                        updateState.currentVersion.ifEmpty { "Unknown" },
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                if (updateState.latestVersion.isNotEmpty() && updateState.latestVersion != updateState.currentVersion) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("Latest Version", fontSize = 12.sp, color = Color.Gray)
+                        Text(
+                            updateState.latestVersion,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF4CAF50)
+                        )
+                    }
+                }
+            }
+
+            // Last checked
+            if (updateState.lastChecked > 0) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Last checked: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(updateState.lastChecked))}",
+                    fontSize = 12.sp,
+                    color = Color.Gray
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Error message
+            if (updateState.error != null) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = updateState.error,
+                            color = Color(0xFFB71C1C),
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onClearError) {
+                            Text("Dismiss", fontSize = 12.sp)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            // Release notes
+            if (updateState.hasUpdate && !updateState.releaseNotes.isNullOrBlank()) {
+                Text("Release Notes:", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFF5F5F5), RoundedCornerShape(8.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = updateState.releaseNotes,
+                        fontSize = 12.sp,
+                        color = Color.DarkGray
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            // Download progress
+            if (updateState.isDownloading) {
+                Column {
+                    Text(
+                        "Downloading... ${updateState.downloadProgress}%",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = updateState.downloadProgress / 100f,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (updateState.apkSize > 0) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${(updateState.apkSize * updateState.downloadProgress / 100 / 1024 / 1024)} / ${updateState.apkSize / 1024 / 1024} MB",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            // Action buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onCheckForUpdate,
+                    enabled = !updateState.isChecking && !updateState.isDownloading,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (updateState.isChecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(if (updateState.isChecking) "Checking..." else "Check Update")
+                }
+
+                if (updateState.hasUpdate && updateState.downloadUrl != null) {
+                    Button(
+                        onClick = onDownloadUpdate,
+                        enabled = !updateState.isDownloading,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4CAF50)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Download & Install")
+                    }
+                }
+            }
+
+            // GitHub PAT configuration (collapsed by default)
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showPatInput = !showPatInput },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (showPatInput) "▼ GitHub Settings" else "► GitHub Settings",
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.sp,
+                    color = Color.Gray
+                )
+            }
+
+            AnimatedVisibility(visible = showPatInput) {
+                Column(modifier = Modifier.padding(top = 8.dp)) {
+                    Text(
+                        "Personal Access Token (for private repos):",
+                        fontSize = 12.sp,
+                        color = Color.Gray
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = patInput,
+                            onValueChange = { patInput = it },
+                            label = { Text("GitHub PAT") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        Button(
+                            onClick = {
+                                onSetGithubPat(patInput)
+                                patInput = ""
+                            },
+                            enabled = patInput.isNotBlank()
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Repo: muntakson/DocentApp",
+                        fontSize = 11.sp,
+                        color = Color.Gray
                     )
                 }
             }
@@ -2859,6 +3313,786 @@ fun MoveTab(
 }
 
 @Composable
+fun RedlineTab(
+    redlineState: RedlineState,
+    onLoadMapAndPoints: () -> Unit,
+    onLoadRedlines: () -> Unit,
+    onStartPoseTracking: () -> Unit,
+    onStopPoseTracking: () -> Unit,
+    onSetEditing: (Boolean) -> Unit,
+    onSetPoint1: (String?) -> Unit,
+    onSetPoint2: (String?) -> Unit,
+    onSaveRedline: () -> Unit,
+    onDeleteRedline: (String) -> Unit,
+    onClearDebugLog: () -> Unit
+) {
+    val scrollState = rememberScrollState()
+    var showDebugConsole by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+
+    // Convert bytes to bitmap for map display
+    val bitmap = remember(redlineState.mapBytes) {
+        redlineState.mapBytes?.let { bytes ->
+            try {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+            .verticalScroll(scrollState)
+    ) {
+        Text(
+            text = "Virtual Walls (Redline)",
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
+        // Map Display with Points, Redlines, and AMR Overlay
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(300.dp)
+                .padding(bottom = 16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF2C2C2C)),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    redlineState.isLoadingMap -> {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = Color.White)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("Loading map...", color = Color.Gray)
+                        }
+                    }
+                    bitmap != null -> {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "Map",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                            )
+                            // Redlines Overlay (draw first so points appear on top)
+                            if (redlineState.redlines.isNotEmpty()) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val mapW = bitmap.width.toFloat()
+                                    val mapH = bitmap.height.toFloat()
+                                    val canvasW = size.width
+                                    val canvasH = size.height
+
+                                    val scale = minOf(canvasW / mapW, canvasH / mapH)
+                                    val imgW = mapW * scale
+                                    val imgH = mapH * scale
+                                    val imgX = (canvasW - imgW) / 2
+                                    val imgY = (canvasH - imgH) / 2
+
+                                    val resolution = redlineState.resolution.toFloat()
+                                    val originX = redlineState.originX.toFloat()
+                                    val originY = redlineState.originY.toFloat()
+
+                                    // Draw each redline as a thick red line
+                                    redlineState.redlines.forEach { redline ->
+                                        val p1PixelX = (redline.point1.x.toFloat() - originX) / resolution
+                                        val p1PixelY = mapH - (redline.point1.y.toFloat() - originY) / resolution
+                                        val p1ScreenX = imgX + p1PixelX * scale
+                                        val p1ScreenY = imgY + p1PixelY * scale
+
+                                        val p2PixelX = (redline.point2.x.toFloat() - originX) / resolution
+                                        val p2PixelY = mapH - (redline.point2.y.toFloat() - originY) / resolution
+                                        val p2ScreenX = imgX + p2PixelX * scale
+                                        val p2ScreenY = imgY + p2PixelY * scale
+
+                                        // Draw thick red line
+                                        drawLine(
+                                            color = Color.Red,
+                                            start = Offset(p1ScreenX, p1ScreenY),
+                                            end = Offset(p2ScreenX, p2ScreenY),
+                                            strokeWidth = 6f
+                                        )
+
+                                        // Draw endpoints as small red circles
+                                        drawCircle(
+                                            color = Color.Red,
+                                            radius = 8f,
+                                            center = Offset(p1ScreenX, p1ScreenY)
+                                        )
+                                        drawCircle(
+                                            color = Color.Red,
+                                            radius = 8f,
+                                            center = Offset(p2ScreenX, p2ScreenY)
+                                        )
+                                    }
+                                }
+                            }
+                            // Points Overlay
+                            if (redlineState.points.isNotEmpty()) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val mapW = bitmap.width.toFloat()
+                                    val mapH = bitmap.height.toFloat()
+                                    val canvasW = size.width
+                                    val canvasH = size.height
+
+                                    val scale = minOf(canvasW / mapW, canvasH / mapH)
+                                    val imgW = mapW * scale
+                                    val imgH = mapH * scale
+                                    val imgX = (canvasW - imgW) / 2
+                                    val imgY = (canvasH - imgH) / 2
+
+                                    val resolution = redlineState.resolution.toFloat()
+                                    val originX = redlineState.originX.toFloat()
+                                    val originY = redlineState.originY.toFloat()
+
+                                    // Draw each saved point
+                                    redlineState.points.forEach { point ->
+                                        val pixelX = (point.x.toFloat() - originX) / resolution
+                                        val pixelY = mapH - (point.y.toFloat() - originY) / resolution
+                                        val screenX = imgX + pixelX * scale
+                                        val screenY = imgY + pixelY * scale
+
+                                        val isCharging = point.type.contains("charge", ignoreCase = true)
+                                        val isSelected = point.name == redlineState.editPoint1Name ||
+                                                        point.name == redlineState.editPoint2Name
+
+                                        // Draw point based on type
+                                        when {
+                                            isCharging -> {
+                                                drawCircle(
+                                                    color = Color.Red,
+                                                    radius = 10f,
+                                                    center = Offset(screenX, screenY),
+                                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f)
+                                                )
+                                                drawCircle(
+                                                    color = Color.Red,
+                                                    radius = 3f,
+                                                    center = Offset(screenX, screenY)
+                                                )
+                                            }
+                                            else -> {
+                                                drawCircle(
+                                                    color = Color.Green,
+                                                    radius = 6f,
+                                                    center = Offset(screenX, screenY)
+                                                )
+                                            }
+                                        }
+
+                                        // Highlight selected points with white border
+                                        if (isSelected) {
+                                            drawCircle(
+                                                color = Color.White,
+                                                radius = 12f,
+                                                center = Offset(screenX, screenY),
+                                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            // AMR Position Arrow Overlay
+                            if (redlineState.isTrackingPose) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val mapW = bitmap.width.toFloat()
+                                    val mapH = bitmap.height.toFloat()
+                                    val canvasW = size.width
+                                    val canvasH = size.height
+
+                                    val scale = minOf(canvasW / mapW, canvasH / mapH)
+                                    val imgW = mapW * scale
+                                    val imgH = mapH * scale
+                                    val imgX = (canvasW - imgW) / 2
+                                    val imgY = (canvasH - imgH) / 2
+
+                                    val resolution = redlineState.resolution.toFloat()
+                                    val originX = redlineState.originX.toFloat()
+                                    val originY = redlineState.originY.toFloat()
+
+                                    val pixelX = (redlineState.currentX.toFloat() - originX) / resolution
+                                    val pixelY = mapH - (redlineState.currentY.toFloat() - originY) / resolution
+                                    val screenX = imgX + pixelX * scale
+                                    val screenY = imgY + pixelY * scale
+
+                                    val arrowSize = 25f
+                                    val theta = redlineState.currentTheta.toFloat()
+
+                                    // Draw robot position
+                                    drawCircle(
+                                        color = Color.Red,
+                                        radius = 15f,
+                                        center = Offset(screenX, screenY)
+                                    )
+                                    drawCircle(
+                                        color = Color.Yellow,
+                                        radius = 10f,
+                                        center = Offset(screenX, screenY)
+                                    )
+
+                                    // Draw direction arrow
+                                    val arrowTipX = screenX + arrowSize * cos(theta)
+                                    val arrowTipY = screenY - arrowSize * sin(theta)
+
+                                    drawLine(
+                                        color = Color.Red,
+                                        start = Offset(screenX, screenY),
+                                        end = Offset(arrowTipX, arrowTipY),
+                                        strokeWidth = 5f
+                                    )
+
+                                    val headLen = 12f
+                                    val head1X = arrowTipX - headLen * cos(theta - 0.5f)
+                                    val head1Y = arrowTipY + headLen * sin(theta - 0.5f)
+                                    val head2X = arrowTipX - headLen * cos(theta + 0.5f)
+                                    val head2Y = arrowTipY + headLen * sin(theta + 0.5f)
+
+                                    drawLine(
+                                        color = Color.Red,
+                                        start = Offset(arrowTipX, arrowTipY),
+                                        end = Offset(head1X, head1Y),
+                                        strokeWidth = 4f
+                                    )
+                                    drawLine(
+                                        color = Color.Red,
+                                        start = Offset(arrowTipX, arrowTipY),
+                                        end = Offset(head2X, head2Y),
+                                        strokeWidth = 4f
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "No map loaded",
+                                color = Color.Gray,
+                                fontSize = 16.sp
+                            )
+                            Text(
+                                text = "Click 'Load Map' to fetch data",
+                                color = Color.Gray,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Control Buttons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onLoadMapAndPoints,
+                modifier = Modifier.weight(1f),
+                enabled = !redlineState.isLoadingMap && !redlineState.isLoadingPoints
+            ) {
+                Text("Load Map", fontSize = 12.sp)
+            }
+            Button(
+                onClick = {
+                    if (redlineState.isTrackingPose) {
+                        onStopPoseTracking()
+                    } else {
+                        onStartPoseTracking()
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (redlineState.isTrackingPose) Color(0xFFFF5722) else Color(0xFF4CAF50)
+                )
+            ) {
+                Text(
+                    if (redlineState.isTrackingPose) "Stop Track" else "Track AMR",
+                    fontSize = 12.sp
+                )
+            }
+            Button(
+                onClick = onLoadRedlines,
+                modifier = Modifier.weight(1f),
+                enabled = !redlineState.isLoadingRedlines
+            ) {
+                Text("Load Redlines", fontSize = 11.sp)
+            }
+        }
+
+        // Current Position Display
+        if (redlineState.isTrackingPose) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = Color(0xFFE8F5E9)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF4CAF50))
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "AMR Position",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                    }
+                    Text(
+                        text = "X: ${String.format("%.2f", redlineState.currentX)}  Y: ${String.format("%.2f", redlineState.currentY)}  θ: ${String.format("%.2f", redlineState.currentTheta)}",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color(0xFF1B5E20)
+                    )
+                }
+            }
+        }
+
+        // Redlines List
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Redlines (${redlineState.redlines.size})",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (redlineState.isLoadingRedlines) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (redlineState.redlines.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFFF5F5F5)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No virtual walls set.\nClick 'Add Redline' to create one.",
+                            textAlign = TextAlign.Center,
+                            color = Color.Gray
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, Color.LightGray, RoundedCornerShape(8.dp))
+                    ) {
+                        redlineState.redlines.forEachIndexed { index, redline ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.White)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .background(Color.Red, RoundedCornerShape(2.dp))
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text(
+                                            text = "Wall #${index + 1}",
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 14.sp
+                                        )
+                                        Text(
+                                            text = "(${String.format("%.1f", redline.point1.x)}, ${String.format("%.1f", redline.point1.y)}) → (${String.format("%.1f", redline.point2.x)}, ${String.format("%.1f", redline.point2.y)})",
+                                            fontSize = 11.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = { onDeleteRedline(redline.id) },
+                                    modifier = Modifier.height(32.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
+                                ) {
+                                    Text("Delete", fontSize = 11.sp)
+                                }
+                            }
+                            if (index < redlineState.redlines.size - 1) {
+                                Divider()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Add Redline Section
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Add Redline",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Button(
+                        onClick = { onSetEditing(!redlineState.isEditing) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (redlineState.isEditing) Color.Gray else Color(0xFFFF5722)
+                        )
+                    ) {
+                        Text(if (redlineState.isEditing) "Cancel" else "Add Redline")
+                    }
+                }
+
+                AnimatedVisibility(visible = redlineState.isEditing) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp)
+                    ) {
+                        Text(
+                            text = "Select two points to create a virtual wall:",
+                            fontSize = 12.sp,
+                            color = Color.Gray,
+                            modifier = Modifier.padding(bottom = 12.dp)
+                        )
+
+                        // Point 1 Selection
+                        Text(
+                            text = "Point 1: ${redlineState.editPoint1Name ?: "Not selected"}",
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(100.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, Color.LightGray, RoundedCornerShape(8.dp))
+                        ) {
+                            items(redlineState.points) { point ->
+                                val isSelected = point.name == redlineState.editPoint1Name
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSetPoint1(point.name) }
+                                        .background(if (isSelected) Color(0xFFFFCDD2) else Color.White)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(point.name, fontSize = 14.sp)
+                                    Text(
+                                        "(${String.format("%.1f", point.x)}, ${String.format("%.1f", point.y)})",
+                                        fontSize = 12.sp,
+                                        color = Color.Gray
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Point 2 Selection
+                        Text(
+                            text = "Point 2: ${redlineState.editPoint2Name ?: "Not selected"}",
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(100.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, Color.LightGray, RoundedCornerShape(8.dp))
+                        ) {
+                            items(redlineState.points) { point ->
+                                val isSelected = point.name == redlineState.editPoint2Name
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSetPoint2(point.name) }
+                                        .background(if (isSelected) Color(0xFFFFCDD2) else Color.White)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(point.name, fontSize = 14.sp)
+                                    Text(
+                                        "(${String.format("%.1f", point.x)}, ${String.format("%.1f", point.y)})",
+                                        fontSize = 12.sp,
+                                        color = Color.Gray
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Button(
+                            onClick = onSaveRedline,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = redlineState.editPoint1Name != null &&
+                                     redlineState.editPoint2Name != null &&
+                                     !redlineState.isSavingRedline,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Red
+                            )
+                        ) {
+                            if (redlineState.isSavingRedline) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text("Save Virtual Wall")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Points List
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Points (${redlineState.points.size})",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (redlineState.isLoadingPoints) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                if (redlineState.points.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFFF5F5F5)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No points loaded.\nClick 'Load Map' to fetch points.",
+                            textAlign = TextAlign.Center,
+                            color = Color.Gray
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, Color.LightGray, RoundedCornerShape(8.dp))
+                    ) {
+                        redlineState.points.take(10).forEachIndexed { index, point ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.White)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    point.type == "charge" -> Color(0xFF4CAF50)
+                                                    else -> Color(0xFF2196F3)
+                                                }
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = point.name,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                                Text(
+                                    text = "(${String.format("%.1f", point.x)}, ${String.format("%.1f", point.y)})",
+                                    fontSize = 12.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                            if (index < minOf(9, redlineState.points.size - 1)) {
+                                Divider()
+                            }
+                        }
+                        if (redlineState.points.size > 10) {
+                            Text(
+                                text = "...and ${redlineState.points.size - 10} more points",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                textAlign = TextAlign.Center,
+                                fontSize = 12.sp,
+                                color = Color.Gray
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Debug Console Section
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.clickable { showDebugConsole = !showDebugConsole },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showDebugConsole) "▼ Debug Console" else "► Debug Console",
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (showDebugConsole && redlineState.debugLog.isNotEmpty()) {
+                            Button(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val clip = ClipData.newPlainText("Debug Log", redlineState.debugLog)
+                                    clipboard.setPrimaryClip(clip)
+                                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.height(32.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                            ) {
+                                Text("Copy", fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = onClearDebugLog,
+                                modifier = Modifier.height(32.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Gray)
+                            ) {
+                                Text("Clear", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showDebugConsole) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1E1E1E))
+                            .padding(8.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = redlineState.debugLog.ifEmpty { "No log messages yet..." },
+                            color = Color(0xFF00FF00),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun ZoneTab(
     zoneState: ZoneState,
     onLoadPoints: () -> Unit,
@@ -2870,6 +4104,7 @@ fun ZoneTab(
     onSpeak: (String) -> Unit,
     onSaveZones: () -> Unit,
     onLoadZones: () -> Unit,
+    onResetZones: () -> Unit,
     onToggleCollapsed: () -> Unit,
     onPlayVideo: (String) -> Unit,
     onStopVideo: () -> Unit
@@ -2912,6 +4147,12 @@ fun ZoneTab(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2196F3))
                 ) {
                     Text("Load")
+                }
+                Button(
+                    onClick = onResetZones,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF9800))
+                ) {
+                    Text("Reset")
                 }
             }
         }
@@ -3165,23 +4406,24 @@ fun ZoneEditCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Speech Text
+            // Speech Text or MP3 URL
             OutlinedTextField(
                 value = speech,
                 onValueChange = {
                     speech = it
                     onUpdateZone(zone.copy(speech = it))
                 },
-                label = { Text("Speech Text (TTS)") },
+                label = { Text("Speech Text or MP3 URL") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(100.dp),
-                maxLines = 4
+                maxLines = 4,
+                placeholder = { Text("Enter text for TTS or https://...mp3 URL") }
             )
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Speak and Play Video buttons row
+            // Play Audio and Play Video buttons row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3192,7 +4434,7 @@ fun ZoneEditCard(
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2196F3)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Speak")
+                    Text(if (speech.trim().startsWith("http")) "Play MP3" else "Speak")
                 }
                 Button(
                     onClick = { onPlayVideo(videoUrl) },
@@ -3650,15 +4892,43 @@ fun RouteTab(
                                             )
                                         }
                                     }
+                                    // Zone attribute icons
                                     if (zone != null) {
-                                        val stayMinutes = zone.stayTime / 60
-                                        val staySeconds = zone.stayTime % 60
-                                        val stayText = if (stayMinutes > 0) "${stayMinutes}m ${staySeconds}s" else "${staySeconds}s"
-                                        Text(
-                                            text = "${zone.name} • Stay: $stayText",
-                                            fontSize = 11.sp,
-                                            color = Color(0xFF7B1FA2)
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = zone.name,
+                                                fontSize = 10.sp,
+                                                color = Color(0xFF7B1FA2)
+                                            )
+                                            // Speech icon
+                                            if (zone.speech.isNotBlank()) {
+                                                Text(
+                                                    text = "\uD83D\uDDE3",  // Speaking head emoji
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                            // Video icon
+                                            if (zone.videoUrl.isNotBlank()) {
+                                                Text(
+                                                    text = "\uD83C\uDFA5",  // Movie camera emoji
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                            // Time icon with stay time
+                                            if (zone.stayTime > 0) {
+                                                val stayMinutes = zone.stayTime / 60
+                                                val staySeconds = zone.stayTime % 60
+                                                val stayText = if (stayMinutes > 0) "${stayMinutes}m${staySeconds}s" else "${staySeconds}s"
+                                                Text(
+                                                    text = "\u23F1$stayText",  // Stopwatch emoji
+                                                    fontSize = 10.sp,
+                                                    color = Color(0xFF7B1FA2)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -3946,15 +5216,43 @@ fun RouteTab(
                                                         )
                                                     }
                                                 }
+                                                // Zone attribute icons
                                                 if (zone != null) {
-                                                    val stayMinutes = zone.stayTime / 60
-                                                    val staySeconds = zone.stayTime % 60
-                                                    val stayText = if (stayMinutes > 0) "${stayMinutes}m ${staySeconds}s" else "${staySeconds}s"
-                                                    Text(
-                                                        text = "${zone.name} • Stay: $stayText",
-                                                        fontSize = 11.sp,
-                                                        color = Color(0xFF7B1FA2)
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = zone.name,
+                                                            fontSize = 10.sp,
+                                                            color = Color(0xFF7B1FA2)
+                                                        )
+                                                        // Speech icon
+                                                        if (zone.speech.isNotBlank()) {
+                                                            Text(
+                                                                text = "\uD83D\uDDE3",  // Speaking head emoji
+                                                                fontSize = 12.sp
+                                                            )
+                                                        }
+                                                        // Video icon
+                                                        if (zone.videoUrl.isNotBlank()) {
+                                                            Text(
+                                                                text = "\uD83C\uDFA5",  // Movie camera emoji
+                                                                fontSize = 12.sp
+                                                            )
+                                                        }
+                                                        // Time icon with stay time
+                                                        if (zone.stayTime > 0) {
+                                                            val stayMinutes = zone.stayTime / 60
+                                                            val staySeconds = zone.stayTime % 60
+                                                            val stayText = if (stayMinutes > 0) "${stayMinutes}m${staySeconds}s" else "${staySeconds}s"
+                                                            Text(
+                                                                text = "\u23F1$stayText",  // Stopwatch emoji
+                                                                fontSize = 10.sp,
+                                                                color = Color(0xFF7B1FA2)
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
 
@@ -4163,6 +5461,7 @@ fun FullscreenVideoPlayer(
 
 // ==================== Chatbot Tab ====================
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatbotTab(
     chatbotState: ChatbotState,
@@ -4173,11 +5472,19 @@ fun ChatbotTab(
     onSendMessage: (String) -> Unit,
     onClearHistory: () -> Unit,
     onClearDebugLog: () -> Unit,
-    onStopSpeaking: () -> Unit
+    onStopSpeaking: () -> Unit,
+    // TTS settings
+    onSetTtsProvider: (TtsProvider) -> Unit,
+    onSetGoogleCloudApiKey: (String) -> Unit,
+    onSetTtsVoice: (GoogleTtsVoice) -> Unit,
+    onSetTtsSpeakingSpeed: (Float) -> Unit,
+    onTestTts: () -> Unit
 ) {
     var apiKeyInput by remember { mutableStateOf(chatbotState.groqApiKey) }
+    var googleCloudApiKeyInput by remember { mutableStateOf(chatbotState.googleCloudApiKey) }
     var testMessageInput by remember { mutableStateOf("") }
     var showDebugLog by remember { mutableStateOf(false) }
+    var showTtsSettings by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -4255,6 +5562,152 @@ fun ChatbotTab(
                             isActive = chatbotState.isProcessing,
                             activeColor = Color(0xFFFF9800)
                         )
+                    }
+                }
+            }
+        }
+
+        // TTS Settings Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Header with collapse toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showTtsSettings = !showTtsSettings },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (showTtsSettings) "-" else "+",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                            Text(
+                                text = "TTS Settings",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = chatbotState.ttsProvider.displayName,
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                    }
+
+                    if (showTtsSettings) {
+                        // TTS Provider selection
+                        Text(
+                            text = "Voice Provider",
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TtsProvider.entries.forEach { provider ->
+                                FilterChip(
+                                    selected = chatbotState.ttsProvider == provider,
+                                    onClick = { onSetTtsProvider(provider) },
+                                    label = { Text(provider.displayName, fontSize = 11.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        // Google Cloud TTS settings (only show when Google Cloud is selected)
+                        if (chatbotState.ttsProvider == TtsProvider.GOOGLE_CLOUD_TTS) {
+                            Divider(modifier = Modifier.padding(vertical = 8.dp))
+
+                            // Google Cloud API Key
+                            OutlinedTextField(
+                                value = googleCloudApiKeyInput,
+                                onValueChange = { googleCloudApiKeyInput = it },
+                                label = { Text("Google Cloud API Key") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            Button(
+                                onClick = { onSetGoogleCloudApiKey(googleCloudApiKeyInput) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Save Google API Key")
+                            }
+
+                            // Voice selection
+                            Text(
+                                text = "Voice: ${chatbotState.selectedVoice.displayName}",
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+
+                            // Voice chips - Female voices
+                            Text(text = "Female Voices", fontSize = 12.sp, color = Color.Gray)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                GoogleTtsVoice.entries.filter { it.gender == "FEMALE" }.forEach { voice ->
+                                    FilterChip(
+                                        selected = chatbotState.selectedVoice == voice,
+                                        onClick = { onSetTtsVoice(voice) },
+                                        label = { Text(voice.displayName.substringBefore(" ("), fontSize = 10.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            // Voice chips - Male voices
+                            Text(text = "Male Voices", fontSize = 12.sp, color = Color.Gray)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                GoogleTtsVoice.entries.filter { it.gender == "MALE" }.forEach { voice ->
+                                    FilterChip(
+                                        selected = chatbotState.selectedVoice == voice,
+                                        onClick = { onSetTtsVoice(voice) },
+                                        label = { Text(voice.displayName.substringBefore(" ("), fontSize = 10.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            // Speaking speed slider
+                            Text(
+                                text = "Speaking Speed: ${String.format("%.1f", chatbotState.speakingSpeed)}x",
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                            Slider(
+                                value = chatbotState.speakingSpeed,
+                                onValueChange = { onSetTtsSpeakingSpeed(it) },
+                                valueRange = 0.5f..2.0f,
+                                steps = 5
+                            )
+                        }
+
+                        // Test button
+                        Button(
+                            onClick = onTestTts,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9C27B0))
+                        ) {
+                            Text("Test Voice: 안녕하세요")
+                        }
                     }
                 }
             }

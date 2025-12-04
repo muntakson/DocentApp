@@ -32,7 +32,14 @@ class MqttManager(private val context: Context) {
         const val TOPIC_TASK_PUBLISH = "/\$iot/device/task/publish"
         const val TOPIC_TASK_RESPONSE = "/\$iot/device/task/response"
         const val TOPIC_STATUS = "/\$iot/device/status"
+        // Custom topics for docent bot
+        const val TOPIC_HELP = "docentbot/help"
+        const val TOPIC_DEBUG = "docentbot/debug"
     }
+
+    // Separate flow for help messages
+    private val _helpMessages = MutableSharedFlow<String>(replay = 100)
+    val helpMessages: SharedFlow<String> = _helpMessages.asSharedFlow()
 
     suspend fun connect(broker: String, port: Int) {
         try {
@@ -57,6 +64,11 @@ class MqttManager(private val context: Context) {
                 override fun messageArrived(topic: String?, message: MqttMessage?) {
                     val payload = message?.payload?.toString(Charsets.UTF_8) ?: ""
                     logMessage("[$topic] $payload")
+                    // Handle help messages separately
+                    if (topic == TOPIC_HELP) {
+                        val timestamp = dateFormat.format(Date())
+                        _helpMessages.tryEmit("[$timestamp] $payload")
+                    }
                 }
 
                 override fun deliveryComplete(token: IMqttDeliveryToken?) {
@@ -83,7 +95,8 @@ class MqttManager(private val context: Context) {
                 TOPIC_HEARTBEAT,
                 TOPIC_POINTS_RESPONSE,
                 TOPIC_TASK_RESPONSE,
-                TOPIC_STATUS
+                TOPIC_STATUS,
+                TOPIC_HELP
             )
 
             topics.forEach { topic ->
@@ -138,6 +151,21 @@ class MqttManager(private val context: Context) {
     private fun logMessage(message: String) {
         val timestamp = dateFormat.format(Date())
         _messages.tryEmit("[$timestamp] $message")
+    }
+
+    // Publish debug message to docentbot/debug topic
+    fun publishDebug(debugMessage: String) {
+        try {
+            if (mqttClient?.isConnected == true) {
+                val timestamp = dateFormat.format(Date())
+                val payload = "[$timestamp] $debugMessage"
+                val message = MqttMessage(payload.toByteArray())
+                message.qos = 1
+                mqttClient?.publish(TOPIC_DEBUG, message)
+            }
+        } catch (e: MqttException) {
+            // Silently fail - don't log to avoid infinite loop
+        }
     }
 
     fun isConnected(): Boolean = mqttClient?.isConnected == true

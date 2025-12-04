@@ -369,6 +369,36 @@ class HttpApiManager {
         }
     }
 
+    // Get virtual walls (redlines/restrict layer)
+    suspend fun getRestrictLayer(ipAddress: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val url = "http://$ipAddress/reeman/restrict_layer"
+            val response = makeGetRequest(url)
+            Result.success(response)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // Update virtual walls (redlines/restrict layer)
+    // waypoints format: [{"pose":{"point1":{"x":1.1,"y":2.2},"point2":{"x":3.3,"y":4.4}}}]
+    suspend fun updateRestrictLayer(
+        ipAddress: String,
+        waypoints: List<Pair<Pair<Double, Double>, Pair<Double, Double>>>
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val url = "http://$ipAddress/cmd/restrict_layer"
+            val waypointsJson = waypoints.joinToString(",") { (p1, p2) ->
+                """{"pose":{"point1":{"x":${p1.first},"y":${p1.second}},"point2":{"x":${p2.first},"y":${p2.second}}}}"""
+            }
+            val body = """{"waypoints":[$waypointsJson]}"""
+            val response = makePostRequest(url, body)
+            Result.success(response)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     // Get realtime SLAM map image by fetching map data and then the image_url
     suspend fun getRealtimeMap(ipAddress: String): Result<ByteArray> = withContext(Dispatchers.IO) {
         try {

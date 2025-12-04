@@ -1,0 +1,115 @@
+name: Build and Release APK
+
+on:
+  # Trigger on version tags (v1.0, v1.1, v2.0, etc.)
+  push:
+    tags:
+      - 'v*'
+
+  # Manual trigger from GitHub Actions tab
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number (e.g., 1.2)'
+        required: true
+        default: '1.0'
+      release_notes:
+        description: 'Release notes'
+        required: false
+        default: 'New release'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Extract version from tag or input
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            # Extract version from tag (remove 'v' prefix)
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Version: $VERSION"
+
+      - name: Update version in build.gradle.kts
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          # Update versionName
+          sed -i "s/versionName = \".*\"/versionName = \"$VERSION\"/" app/build.gradle.kts
+          # Increment versionCode based on version parts
+          VERSION_CODE=$(echo $VERSION | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')
+          if [ "$VERSION_CODE" -eq 0 ]; then
+            VERSION_CODE=1
+          fi
+          sed -i "s/versionCode = [0-9]*/versionCode = $VERSION_CODE/" app/build.gradle.kts
+          echo "Updated to version $VERSION (code: $VERSION_CODE)"
+          cat app/build.gradle.kts | grep -E "versionCode|versionName"
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug
+
+      - name: Build Release APK
+        run: ./gradlew assembleRelease || echo "Release build failed (signing not configured), using debug"
+
+      - name: Prepare APK for upload
+        id: apk
+        run: |
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            APK_PATH="app/build/outputs/apk/release/app-release.apk"
+            APK_NAME="DocentApp-v${{ steps.version.outputs.version }}-release.apk"
+          else
+            APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+            APK_NAME="DocentApp-v${{ steps.version.outputs.version }}-debug.apk"
+          fi
+          cp "$APK_PATH" "$APK_NAME"
+          echo "apk_name=$APK_NAME" >> $GITHUB_OUTPUT
+          echo "APK: $APK_NAME ($(du -h $APK_NAME | cut -f1))"
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }}
+          body: |
+            ## DocentApp v${{ steps.version.outputs.version }}
+
+            ${{ github.event.inputs.release_notes || 'Automated release' }}
+
+            ### Changes
+            - Built from commit: ${{ github.sha }}
+            - Build date: ${{ github.event.head_commit.timestamp || 'Manual trigger' }}
+
+            ### Installation
+            1. Download the APK below
+            2. Install on your Android device
+            3. Or use in-app update: Comm tab → OTA Update → Check Update
+          files: ${{ steps.apk.outputs.apk_name }}
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Summary
+        run: |
+          echo "## Release Created Successfully!" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **Version**: v${{ steps.version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **APK**: ${{ steps.apk.outputs.apk_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Release URL**: https://github.com/${{ github.repository }}/releases/tag/v${{ steps.version.outputs.version }}" >> $GITHUB_STEP_SUMMARY

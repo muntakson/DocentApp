@@ -34,6 +34,7 @@ fun DocentScreen(
     message: String,
     bannerText: String,
     showMessageBox: Boolean,
+    showBanner: Boolean = false,
     onAdminAccess: () -> Unit,
     // Chatbot parameters
     chatbotEnabled: Boolean = false,
@@ -44,6 +45,7 @@ fun DocentScreen(
     onEnableChatbot: () -> Unit = {},
     // Route parameters
     onStartRoute: () -> Unit = {},
+    onStopRoute: () -> Unit = {},
     isRouteRunning: Boolean = false
 ) {
     var lastClickTime by remember { mutableStateOf(0L) }
@@ -53,7 +55,7 @@ fun DocentScreen(
     // Adjust sizes based on orientation
     val eyeSize = if (isLandscape) 90.dp else 180.dp
     val micSize = if (isLandscape) 50.dp else 100.dp
-    val eyeSpacing = if (isLandscape) 20.dp else 40.dp
+    val eyeSpacing = if (isLandscape) 40.dp else 40.dp
     val topSpacing = if (isLandscape) 20.dp else 60.dp
     val micSpacing = if (isLandscape) 16.dp else 40.dp
     val startButtonSize = if (isLandscape) 40.dp else 56.dp
@@ -63,9 +65,10 @@ fun DocentScreen(
             .fillMaxSize()
             .background(Color(0xFF1A1A2E))
     ) {
-        // Start Route Button at top right
+        // Start/Stop Route Button at top right
         StartRouteButton(
-            onClick = onStartRoute,
+            onStart = onStartRoute,
+            onStop = onStopRoute,
             isRunning = isRouteRunning,
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -149,11 +152,13 @@ fun DocentScreen(
                 Spacer(modifier = Modifier.height(32.dp))
             }
 
-            // Scrolling Banner
-            ScrollingBanner(
-                text = bannerText,
-                modifier = Modifier.fillMaxWidth()
-            )
+            // Scrolling Banner (conditionally shown)
+            if (showBanner) {
+                ScrollingBanner(
+                    text = bannerText,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
@@ -259,17 +264,18 @@ fun MicrophoneButton(
 
 @Composable
 fun StartRouteButton(
-    onClick: () -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
     isRunning: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val backgroundColor = if (isRunning) Color(0xFF4CAF50) else Color(0xFF2196F3)
+    val backgroundColor = if (isRunning) Color(0xFFF44336) else Color(0xFF2196F3)  // Red when running, Blue when stopped
 
     Box(
         modifier = modifier
             .clip(CircleShape)
             .background(backgroundColor)
-            .clickable(enabled = !isRunning) { onClick() },
+            .clickable { if (isRunning) onStop() else onStart() },
         contentAlignment = Alignment.Center
     ) {
         // Play icon using Canvas

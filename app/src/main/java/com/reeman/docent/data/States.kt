@@ -1,11 +1,12 @@
 package com.reeman.docent.data
 
 data class MqttState(
-    val broker: String = "mqtt.rmbot.cn",
+    val broker: String = "joyinstech.iptime.org",
     val port: Int = 1883,
     val isConnected: Boolean = false,
     val debugLog: String = "",
-    val statusData: String = ""
+    val statusData: String = "",
+    val helpMessages: String = ""  // Messages from docentbot/help topic
 )
 
 data class HttpState(
@@ -168,57 +169,42 @@ data class ZoneInfo(
 // Default zones with Korean speech text for docent tour
 val defaultZones = listOf(
     ZoneInfo(
-        id = "zone1",
-        name = "웰컴 존",
+        id = "welcome",
+        name = "welcome",
         pointName = "",
-        speech = "안녕 나는 서희봇이야! 이천 서희도서관 맘대로 에이플러스 놀이터에 온걸을 환영해! 미래에서 가장 중요한 에이아이와 반도체에 대해서 즐겁게 알아보는 시간을 가져볼까?",
-        videoUrl = "https://storage.iotok.org/download/23/docentbot.mp4",
+        speech = "이천 서희도서관 맘대로 에이 플러스에 온것을 환영해",
+        videoUrl = "https://storage.iotok.org/download/23/semicon.mp4",
         stayTime = 30
     ),
     ZoneInfo(
-        id = "zone2",
-        name = "미디어 존",
+        id = "media",
+        name = "media",
         pointName = "",
-        speech = "앞으로 우리가 살아갈 미래에 가장 중요한 것이 인공지능과 반도체야! 우리 생활속에서 어떻게 사용되는지 함께 알아보고 우리가 만들어갈 미래에 대해서도 함께 이야기해볼까?",
-        videoUrl = "https://storage.iotok.org/download/23/docentbot.mp4",
+        speech = "미디어존에서 인공지능과 반도체가 일상생활에서 어떻게 쓰이는지 알아볼까?",
+        videoUrl = "https://storage.iotok.org/download/23/semicon.mp4",
         stayTime = 30
     ),
     ZoneInfo(
-        id = "zone3",
-        name = "인터렉티브 존",
+        id = "interactive",
+        name = "interactive",
         pointName = "",
-        speech = "인공지능과 반도체가 어떻게 작동되는지 우리 체험놀이를 통해서 알아볼까?",
-        videoUrl = "https://storage.iotok.org/download/23/docentbot.mp4",
-        stayTime = 20
-    ),
-    ZoneInfo(
-        id = "zone4",
-        name = "홀로그램 존",
-        pointName = "",
-        speech = "우와! 다양한 물고기 로봇을 만들고 있네? 이런 로봇에 들어가는 인공지능 반도체는 어떤 모습일까? 반도체가 어떻게 생겼는지 함께 알아볼까? 렛츠고!",
-        videoUrl = "https://storage.iotok.org/download/23/docentbot.mp4",
+        speech = "인터랙티브존에서 인공지능과 반도체를 체험해볼까?",
+        videoUrl = "https://storage.iotok.org/download/23/semicon.mp4",
         stayTime = 30
     ),
     ZoneInfo(
-        id = "zone5",
-        name = "미래역량체험 존",
+        id = "hologram",
+        name = "hologram",
         pointName = "",
-        speech = "여기는 마음껏 뛰어놀고 함께 미래역량 체험놀이터야! 놀다보면 나도모르게 미래 창의역량, 협동역량, 비판적사고역량, 의사소통능력이 생기는 곳이지!",
-        videoUrl = "https://storage.iotok.org/download/23/docentbot.mp4",
+        speech = "홀로그램존에서 물고기 로봇을 인공지능과 반도체로 만들어 볼까?",
+        videoUrl = "https://storage.iotok.org/download/23/semicon.mp4",
         stayTime = 30
-    ),
-    ZoneInfo(
-        id = "zone6",
-        name = "메모리 존",
-        pointName = "",
-        speech = "오늘 체험은 즐거웠니? 헤어지는게 너무 아쉬워서 사진을 찍었어! 우리 소중한 추억을 함께 기억할께! 다음에 보자!",
-        videoUrl = "https://storage.iotok.org/download/23/docentbot.mp4",
-        stayTime = 20
     )
 )
 
 data class ZoneState(
-    val zones: List<ZoneInfo> = defaultZones,
+    val zones: List<ZoneInfo> = emptyList(),  // Zones for current map (loaded from storage)
+    val currentMapName: String = "",  // Map name for which zones are loaded
     val points: List<PointInfo> = emptyList(),
     val isLoadingPoints: Boolean = false,
     val editingZone: ZoneInfo? = null,
@@ -226,6 +212,9 @@ data class ZoneState(
     val isZoneListCollapsed: Boolean = false,
     val playingVideoUrl: String? = null  // If not null, show fullscreen video player
 )
+
+// Map-Zone storage: Associates zones with a specific map
+// Key in SharedPreferences: "map_zones_<mapName>" -> JSON array of ZoneInfo
 
 data class RouteInfo(
     val id: String,
@@ -264,6 +253,24 @@ data class RouteState(
     val stayTotalSeconds: Int = 0
 )
 
+// TTS Provider options
+enum class TtsProvider(val displayName: String) {
+    ANDROID_TTS("Android TTS"),
+    SAMSUNG_TTS("Samsung TTS"),
+    GOOGLE_CLOUD_TTS("Google Cloud TTS")
+}
+
+// Google Cloud TTS voice options for Korean
+enum class GoogleTtsVoice(val voiceId: String, val displayName: String, val gender: String) {
+    KO_WAVENET_A("ko-KR-Wavenet-A", "Wavenet A (Female)", "FEMALE"),
+    KO_WAVENET_B("ko-KR-Wavenet-B", "Wavenet B (Female)", "FEMALE"),
+    KO_WAVENET_C("ko-KR-Wavenet-C", "Wavenet C (Male)", "MALE"),
+    KO_WAVENET_D("ko-KR-Wavenet-D", "Wavenet D (Male)", "MALE"),
+    KO_NEURAL2_A("ko-KR-Neural2-A", "Neural2 A (Female)", "FEMALE"),
+    KO_NEURAL2_B("ko-KR-Neural2-B", "Neural2 B (Female)", "FEMALE"),
+    KO_NEURAL2_C("ko-KR-Neural2-C", "Neural2 C (Male)", "MALE")
+}
+
 // Chatbot state for kids science/semiconductor education
 data class ChatMessage(
     val content: String,
@@ -279,5 +286,105 @@ data class ChatbotState(
     val isProcessing: Boolean = false,
     val currentTranscript: String = "",
     val messages: List<ChatMessage> = emptyList(),
-    val debugLog: String = ""
+    val debugLog: String = "",
+    // TTS settings
+    val ttsProvider: TtsProvider = TtsProvider.ANDROID_TTS,
+    val googleCloudApiKey: String = "",
+    val selectedVoice: GoogleTtsVoice = GoogleTtsVoice.KO_WAVENET_A,
+    val speakingSpeed: Float = 1.0f  // 0.25 to 4.0
 )
+
+// OTA Update state
+data class UpdateState(
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Int = 0,  // 0-100
+    val hasUpdate: Boolean = false,
+    val currentVersion: String = "",
+    val latestVersion: String = "",
+    val releaseNotes: String? = null,
+    val downloadUrl: String? = null,
+    val apkSize: Long = 0,
+    val error: String? = null,
+    val lastChecked: Long = 0  // Timestamp of last check
+)
+
+// Redline (Virtual Wall) data
+data class RedlinePoint(
+    val x: Double,
+    val y: Double
+)
+
+data class RedlineInfo(
+    val id: String,
+    val point1: RedlinePoint,
+    val point2: RedlinePoint
+)
+
+data class RedlineState(
+    val mapBytes: ByteArray? = null,
+    val mapWidth: Int = 0,
+    val mapHeight: Int = 0,
+    val resolution: Double = 0.05,
+    val originX: Double = 0.0,
+    val originY: Double = 0.0,
+    val points: List<PointInfo> = emptyList(),
+    val redlines: List<RedlineInfo> = emptyList(),
+    val isLoadingMap: Boolean = false,
+    val isLoadingPoints: Boolean = false,
+    val isLoadingRedlines: Boolean = false,
+    val isSavingRedline: Boolean = false,
+    val debugLog: String = "",
+    // AMR tracking
+    val isTrackingPose: Boolean = false,
+    val currentX: Double = 0.0,
+    val currentY: Double = 0.0,
+    val currentTheta: Double = 0.0,
+    // Redline editor state
+    val isEditing: Boolean = false,
+    val editPoint1Name: String? = null,
+    val editPoint2Name: String? = null
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+        other as RedlineState
+        if (mapBytes != null) {
+            if (other.mapBytes == null) return false
+            if (!mapBytes.contentEquals(other.mapBytes)) return false
+        } else if (other.mapBytes != null) return false
+        return mapWidth == other.mapWidth && mapHeight == other.mapHeight &&
+               resolution == other.resolution && originX == other.originX &&
+               originY == other.originY && points == other.points &&
+               redlines == other.redlines && isLoadingMap == other.isLoadingMap &&
+               isLoadingPoints == other.isLoadingPoints && isLoadingRedlines == other.isLoadingRedlines &&
+               isSavingRedline == other.isSavingRedline && debugLog == other.debugLog &&
+               isTrackingPose == other.isTrackingPose && currentX == other.currentX &&
+               currentY == other.currentY && currentTheta == other.currentTheta &&
+               isEditing == other.isEditing && editPoint1Name == other.editPoint1Name &&
+               editPoint2Name == other.editPoint2Name
+    }
+    override fun hashCode(): Int {
+        var result = mapBytes?.contentHashCode() ?: 0
+        result = 31 * result + mapWidth
+        result = 31 * result + mapHeight
+        result = 31 * result + resolution.hashCode()
+        result = 31 * result + originX.hashCode()
+        result = 31 * result + originY.hashCode()
+        result = 31 * result + points.hashCode()
+        result = 31 * result + redlines.hashCode()
+        result = 31 * result + isLoadingMap.hashCode()
+        result = 31 * result + isLoadingPoints.hashCode()
+        result = 31 * result + isLoadingRedlines.hashCode()
+        result = 31 * result + isSavingRedline.hashCode()
+        result = 31 * result + debugLog.hashCode()
+        result = 31 * result + isTrackingPose.hashCode()
+        result = 31 * result + currentX.hashCode()
+        result = 31 * result + currentY.hashCode()
+        result = 31 * result + currentTheta.hashCode()
+        result = 31 * result + isEditing.hashCode()
+        result = 31 * result + (editPoint1Name?.hashCode() ?: 0)
+        result = 31 * result + (editPoint2Name?.hashCode() ?: 0)
+        return result
+    }
+}

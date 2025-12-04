@@ -3,6 +3,9 @@ package com.reeman.docent
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -13,7 +16,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.reeman.docent.ui.theme.DocentAppTheme
 import com.reeman.docent.ui.docent.DocentScreen
@@ -41,6 +48,26 @@ fun DocentApp() {
     val viewModel: AppViewModel = viewModel()
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val view = LocalView.current
+
+    // Handle immersive fullscreen mode for Docent screen
+    val window = (context as? ComponentActivity)?.window
+    LaunchedEffect(uiState.currentMode) {
+        window?.let { win ->
+            val insetsController = WindowInsetsControllerCompat(win, view)
+            if (uiState.currentMode == AppMode.DOCENT) {
+                // Enter immersive fullscreen mode
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+                insetsController.hide(WindowInsetsCompat.Type.systemBars())
+                insetsController.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                // Exit fullscreen mode
+                WindowCompat.setDecorFitsSystemWindows(win, true)
+                insetsController.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     // Permission launcher for microphone
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -72,6 +99,7 @@ fun DocentApp() {
                 message = uiState.currentMessage,
                 bannerText = uiState.bannerText,
                 showMessageBox = uiState.showMessageBox,
+                showBanner = uiState.showBanner,
                 onAdminAccess = { viewModel.requestAdminAccess() },
                 // Chatbot parameters
                 chatbotEnabled = uiState.chatbotState.isEnabled,
@@ -82,6 +110,7 @@ fun DocentApp() {
                 onEnableChatbot = { viewModel.enableChatbotWithGreeting() },
                 // Route parameters
                 onStartRoute = { viewModel.startRouteExecution() },
+                onStopRoute = { viewModel.stopRouteExecution() },
                 isRouteRunning = uiState.routeState.isNavigating
             )
         }
@@ -92,11 +121,13 @@ fun DocentApp() {
                 messageBoxText = uiState.currentMessage,
                 bannerContents = uiState.bannerText,
                 showMessageBox = uiState.showMessageBox,
+                showBanner = uiState.showBanner,
                 usePassword = uiState.usePassword,
                 adminPassword = uiState.adminPassword,
                 onMessageBoxChange = { viewModel.setDocentMessage(it) },
                 onBannerContentsChange = { viewModel.setDocentBanner(it) },
                 onShowMessageBoxChange = { viewModel.setShowMessageBox(it) },
+                onShowBannerChange = { viewModel.setShowBanner(it) },
                 onUsePasswordChange = { viewModel.setUsePassword(it) },
                 onAdminPasswordChange = { viewModel.setAdminPassword(it) },
                 onSaveDocentText = { viewModel.saveDocentText() },
@@ -153,6 +184,7 @@ fun DocentApp() {
                 onSpeak = { text -> viewModel.speak(text) },
                 onSaveZones = { viewModel.saveZones() },
                 onLoadZones = { viewModel.loadZones() },
+                onResetZones = { viewModel.resetZonesToDefaults() },
                 onToggleZoneListCollapsed = { viewModel.toggleZoneListCollapsed() },
                 onPlayZoneVideo = { url -> viewModel.playZoneVideo(url) },
                 onStopZoneVideo = { viewModel.stopZoneVideo() },
@@ -183,7 +215,31 @@ fun DocentApp() {
                 onSendChatMessage = { message -> viewModel.sendChatMessage(message) },
                 onClearChatHistory = { viewModel.clearChatHistory() },
                 onClearChatbotDebugLog = { viewModel.clearChatbotDebugLog() },
-                onStopChatbotSpeaking = { viewModel.stopChatbotSpeaking() }
+                onStopChatbotSpeaking = { viewModel.stopChatbotSpeaking() },
+                // TTS settings
+                onSetTtsProvider = { provider -> viewModel.setTtsProvider(provider) },
+                onSetGoogleCloudApiKey = { apiKey -> viewModel.setGoogleCloudApiKey(apiKey) },
+                onSetTtsVoice = { voice -> viewModel.setTtsVoice(voice) },
+                onSetTtsSpeakingSpeed = { speed -> viewModel.setTtsSpeakingSpeed(speed) },
+                onTestTts = { viewModel.testTts() },
+                // OTA Update
+                updateState = uiState.updateState,
+                onCheckForUpdate = { viewModel.checkForUpdate() },
+                onDownloadUpdate = { viewModel.downloadUpdate() },
+                onClearUpdateError = { viewModel.clearUpdateError() },
+                onSetGithubPat = { pat -> viewModel.setGithubPat(pat) },
+                // Redline (Virtual Wall) tab
+                redlineState = uiState.redlineState,
+                onLoadRedlineMapAndPoints = { viewModel.loadRedlineMapAndPoints() },
+                onLoadRedlines = { viewModel.loadRedlines() },
+                onStartRedlinePoseTracking = { viewModel.startRedlinePoseTracking() },
+                onStopRedlinePoseTracking = { viewModel.stopRedlinePoseTracking() },
+                onSetRedlineEditing = { isEditing -> viewModel.setRedlineEditing(isEditing) },
+                onSetRedlinePoint1 = { pointName -> viewModel.setRedlinePoint1(pointName) },
+                onSetRedlinePoint2 = { pointName -> viewModel.setRedlinePoint2(pointName) },
+                onSaveRedline = { viewModel.saveRedline() },
+                onDeleteRedline = { redlineId -> viewModel.deleteRedline(redlineId) },
+                onClearRedlineDebugLog = { viewModel.clearRedlineDebugLog() }
             )
         }
     }

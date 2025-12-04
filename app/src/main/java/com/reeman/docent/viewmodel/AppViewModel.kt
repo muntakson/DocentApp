@@ -15,11 +15,20 @@ import com.reeman.docent.data.MoveState
 import com.reeman.docent.data.PointInfo
 import com.reeman.docent.data.ZoneInfo
 import com.reeman.docent.data.ZoneState
+import com.reeman.docent.data.defaultZones
 import com.reeman.docent.data.RouteInfo
 import com.reeman.docent.data.RouteState
 import com.reeman.docent.data.ChatbotState
 import com.reeman.docent.data.ChatMessage
+import com.reeman.docent.data.TtsProvider
+import com.reeman.docent.data.GoogleTtsVoice
+import com.reeman.docent.data.UpdateState
+import com.reeman.docent.data.RedlineState
+import com.reeman.docent.data.RedlineInfo
+import com.reeman.docent.data.RedlinePoint
 import com.reeman.docent.comm.GroqApiManager
+import com.reeman.docent.comm.GoogleCloudTtsManager
+import com.reeman.docent.comm.UpdateManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -28,6 +37,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.media.MediaPlayer
 import com.google.gson.Gson
 import java.util.Locale
 import com.google.gson.JsonArray
@@ -44,7 +54,8 @@ data class AppUiState(
     val currentMode: AppMode = AppMode.DASHBOARD,
     val currentMessage: String = "이천 서희도서관",
     val bannerText: String = "맘대로 에이플러스 놀이터에 오신 것을 환영합니다",
-    val showMessageBox: Boolean = true,
+    val showMessageBox: Boolean = false,  // Message box visibility, default hidden
+    val showBanner: Boolean = false,  // Banner visibility, default hidden
     val usePassword: Boolean = false,
     val adminPassword: String = "q1",
     val showPasswordDialog: Boolean = false,
@@ -58,7 +69,9 @@ data class AppUiState(
     val moveState: MoveState = MoveState(),
     val zoneState: ZoneState = ZoneState(),
     val routeState: RouteState = RouteState(),
-    val chatbotState: ChatbotState = ChatbotState()
+    val chatbotState: ChatbotState = ChatbotState(),
+    val updateState: UpdateState = UpdateState(),
+    val redlineState: RedlineState = RedlineState()
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -68,6 +81,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val mqttManager = MqttManager(application.applicationContext)
     private val httpApiManager = HttpApiManager()
     private val groqApiManager = GroqApiManager()
+    private val googleCloudTtsManager = GoogleCloudTtsManager()
+    private val updateManager = UpdateManager(application.applicationContext)
     private val gson = Gson()
 
     // Speech recognition
@@ -76,34 +91,152 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var scanRefreshJob: Job? = null
     private var poseTrackingJob: Job? = null
+    private var redlinePoseTrackingJob: Job? = null
     private val prefs = application.getSharedPreferences("docent_prefs", Context.MODE_PRIVATE)
 
     // Text-to-Speech
     private var tts: TextToSpeech? = null
+    private var samsungTts: TextToSpeech? = null
     private var isTtsReady = false
+    private var isSamsungTtsReady = false
     private var isKoreanTtsAvailable = false
+
+    // MediaPlayer for MP3 URL playback
+    private var mediaPlayer: MediaPlayer? = null
+
+    // TTS engine package names
+    private val GOOGLE_TTS_ENGINE = "com.google.android.tts"
+    private val SAMSUNG_TTS_ENGINES = listOf(
+        "com.samsung.SMT",
+        "com.samsung.android.stts"
+    )
+    private var activeSamsungEngine: String? = null
+
+    // Google TTS instance (separate from default)
+    private var googleTts: TextToSpeech? = null
+    private var isGoogleTtsReady = false
 
     init {
         observeMqttMessages()
-        loadZonesFromStorage()
+        // Zones are now map-specific and loaded when a map is applied
         loadRoutesFromStorage()
         loadHttpIpFromStorage()
         loadDocentTextFromStorage()
         loadChatbotSettings()
+        loadTtsSettings()
+        listAvailableTtsEngines(application.applicationContext)
         initTts(application.applicationContext)
+        initGoogleTts(application.applicationContext)
+        initSamsungTts(application.applicationContext)
+        // Auto-check for updates on startup (with 3 second delay)
+        checkForUpdateOnStartup()
+    }
+
+    private fun checkForUpdateOnStartup() {
+        viewModelScope.launch {
+            delay(3000) // Wait 3 seconds after app start
+            val lastChecked = _uiState.value.updateState.lastChecked
+            val hoursSinceLastCheck = (System.currentTimeMillis() - lastChecked) / (1000 * 60 * 60)
+            // Only auto-check if last check was more than 1 hour ago
+            if (hoursSinceLastCheck >= 1 || lastChecked == 0L) {
+                checkForUpdate()
+            }
+        }
+    }
+
+    private fun listAvailableTtsEngines(context: Context) {
+        var tempTts: TextToSpeech? = null
+        tempTts = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val engines = tempTts?.engines ?: emptyList()
+                appendChatbotDebugLog("Available TTS engines (${engines.size}):")
+                engines.forEach { engine: android.speech.tts.TextToSpeech.EngineInfo ->
+                    appendChatbotDebugLog("  - ${engine.label}: ${engine.name}")
+                }
+                tempTts?.shutdown()
+            }
+        }
+    }
+
+    private fun initGoogleTts(context: Context) {
+        try {
+            appendChatbotDebugLog("Initializing Google TTS engine...")
+            var tempTts: TextToSpeech? = null
+            tempTts = TextToSpeech(context, { status ->
+                if (status == TextToSpeech.SUCCESS && tempTts != null) {
+                    val result = tempTts?.setLanguage(Locale.KOREAN)
+                    val isReady = result != TextToSpeech.LANG_MISSING_DATA &&
+                                  result != TextToSpeech.LANG_NOT_SUPPORTED
+
+                    if (isReady) {
+                        googleTts = tempTts
+                        isGoogleTtsReady = true
+                        appendChatbotDebugLog("Google TTS initialized: ready=true, Korean supported")
+
+                        // Log available Korean voices
+                        try {
+                            val voices = googleTts?.voices?.filter { it.locale.language == "ko" }
+                            appendChatbotDebugLog("Google TTS Korean voices: ${voices?.size ?: 0}")
+                            voices?.take(3)?.forEach { voice ->
+                                appendChatbotDebugLog("  - ${voice.name}")
+                            }
+                        } catch (e: Exception) { }
+
+                        // Add progress listener
+                        googleTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                if (utteranceId == "chatbot_response") {
+                                    _uiState.update { state ->
+                                        state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                                    }
+                                }
+                            }
+
+                            override fun onDone(utteranceId: String?) {
+                                if (utteranceId == "chatbot_response") {
+                                    _uiState.update { state ->
+                                        state.copy(chatbotState = state.chatbotState.copy(isSpeaking = false))
+                                    }
+                                }
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                if (utteranceId == "chatbot_response") {
+                                    _uiState.update { state ->
+                                        state.copy(chatbotState = state.chatbotState.copy(isSpeaking = false))
+                                    }
+                                }
+                            }
+                        })
+                    } else {
+                        appendChatbotDebugLog("Google TTS: Korean not supported (result=$result)")
+                        tempTts?.shutdown()
+                    }
+                } else {
+                    appendChatbotDebugLog("Google TTS initialization failed (status=$status)")
+                }
+            }, GOOGLE_TTS_ENGINE)
+        } catch (e: Exception) {
+            appendChatbotDebugLog("Google TTS not available: ${e.message}")
+        }
     }
 
     private fun initTts(context: Context) {
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                // Log the default engine being used
+                val defaultEngine = tts?.defaultEngine
+                appendChatbotDebugLog("Default TTS engine: $defaultEngine")
+
                 // Try Korean first, fallback to default if not available
                 var result = tts?.setLanguage(Locale.KOREAN)
                 if (result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED) {
                     isKoreanTtsAvailable = true
-                    appendChatbotDebugLog("Korean TTS available")
+                    appendChatbotDebugLog("Korean TTS available (result=$result)")
                 } else {
                     isKoreanTtsAvailable = false
-                    appendChatbotDebugLog("Korean TTS not available, trying default locale")
+                    appendChatbotDebugLog("Korean TTS not available (result=$result), trying default locale")
                     result = tts?.setLanguage(Locale.getDefault())
                 }
 
@@ -115,7 +248,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isTtsReady = result != TextToSpeech.LANG_MISSING_DATA &&
                              result != TextToSpeech.LANG_NOT_SUPPORTED
 
-                appendChatbotDebugLog("TTS initialized: ready=$isTtsReady, korean=$isKoreanTtsAvailable, result=$result")
+                // Log available voices for Korean
+                try {
+                    val voices = tts?.voices?.filter { it.locale.language == "ko" }
+                    appendChatbotDebugLog("Available Korean voices: ${voices?.size ?: 0}")
+                    voices?.take(5)?.forEach { voice ->
+                        appendChatbotDebugLog("  - ${voice.name}")
+                    }
+                } catch (e: Exception) {
+                    // Ignore voice listing errors
+                }
+
+                appendChatbotDebugLog("TTS initialized: ready=$isTtsReady, korean=$isKoreanTtsAvailable")
 
                 // Add progress listener to track when speaking finishes
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -153,15 +297,140 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun initSamsungTts(context: Context) {
+        // Try each Samsung TTS engine until one works
+        for (enginePackage in SAMSUNG_TTS_ENGINES) {
+            if (isSamsungTtsReady) break  // Already found a working engine
+
+            try {
+                appendChatbotDebugLog("Trying Samsung TTS engine: $enginePackage")
+                var tempTts: TextToSpeech? = null
+                tempTts = TextToSpeech(context, { status ->
+                    if (status == TextToSpeech.SUCCESS && tempTts != null) {
+                        val result = tempTts?.setLanguage(Locale.KOREAN)
+                        val isReady = result != TextToSpeech.LANG_MISSING_DATA &&
+                                      result != TextToSpeech.LANG_NOT_SUPPORTED
+
+                        if (isReady && !isSamsungTtsReady) {
+                            samsungTts = tempTts
+                            isSamsungTtsReady = true
+                            activeSamsungEngine = enginePackage
+                            appendChatbotDebugLog("Samsung TTS initialized with $enginePackage: ready=true, result=$result")
+
+                            // Add progress listener
+                            samsungTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                override fun onStart(utteranceId: String?) {
+                                    if (utteranceId == "chatbot_response") {
+                                        _uiState.update { state ->
+                                            state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                                        }
+                                    }
+                                }
+
+                                override fun onDone(utteranceId: String?) {
+                                    if (utteranceId == "chatbot_response") {
+                                        _uiState.update { state ->
+                                            state.copy(chatbotState = state.chatbotState.copy(isSpeaking = false))
+                                        }
+                                    }
+                                }
+
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(utteranceId: String?) {
+                                    if (utteranceId == "chatbot_response") {
+                                        _uiState.update { state ->
+                                            state.copy(chatbotState = state.chatbotState.copy(isSpeaking = false))
+                                        }
+                                    }
+                                }
+                            })
+                        } else {
+                            appendChatbotDebugLog("Samsung TTS $enginePackage: Korean not supported (result=$result)")
+                            tempTts?.shutdown()
+                        }
+                    } else {
+                        appendChatbotDebugLog("Samsung TTS $enginePackage: init failed (status=$status)")
+                    }
+                }, enginePackage)
+            } catch (e: Exception) {
+                appendChatbotDebugLog("Samsung TTS $enginePackage error: ${e.message}")
+            }
+        }
+
+        if (!isSamsungTtsReady) {
+            appendChatbotDebugLog("No Samsung TTS engine available with Korean support")
+        }
+    }
+
     fun speak(text: String) {
-        if (isTtsReady && text.isNotBlank()) {
-            tts?.stop()
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "zone_speech")
+        if (text.isBlank()) return
+
+        // Check if the text is a URL (MP3 or other audio URL)
+        val trimmedText = text.trim()
+        if (trimmedText.startsWith("http://") || trimmedText.startsWith("https://")) {
+            // It's a URL - play as audio file
+            playAudioUrl(trimmedText)
+        } else {
+            // It's text - use TTS
+            if (isTtsReady) {
+                stopMediaPlayer()
+                tts?.stop()
+                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "zone_speech")
+            }
+        }
+    }
+
+    private fun playAudioUrl(url: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                // Stop any existing audio
+                stopMediaPlayer()
+                tts?.stop()
+
+                mediaPlayer = MediaPlayer().apply {
+                    setDataSource(url)
+                    setOnPreparedListener { mp ->
+                        mp.start()
+                    }
+                    setOnCompletionListener { mp ->
+                        mp.release()
+                        if (mediaPlayer == mp) {
+                            mediaPlayer = null
+                        }
+                    }
+                    setOnErrorListener { mp, what, extra ->
+                        appendChatbotDebugLog("MediaPlayer error: what=$what, extra=$extra")
+                        mp.release()
+                        if (mediaPlayer == mp) {
+                            mediaPlayer = null
+                        }
+                        true
+                    }
+                    prepareAsync()
+                }
+            } catch (e: Exception) {
+                appendChatbotDebugLog("Failed to play audio URL: ${e.message}")
+            }
+        }
+    }
+
+    private fun stopMediaPlayer() {
+        try {
+            mediaPlayer?.let { mp ->
+                if (mp.isPlaying) {
+                    mp.stop()
+                }
+                mp.release()
+            }
+            mediaPlayer = null
+        } catch (e: Exception) {
+            // Ignore exceptions during cleanup
         }
     }
 
     fun stopSpeaking() {
         tts?.stop()
+        stopMediaPlayer()
     }
 
     // Helper to truncate log to last N lines to prevent UI hang
@@ -303,6 +572,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+
+        // Collect help messages from docentbot/help topic
+        viewModelScope.launch {
+            mqttManager.helpMessages.collect { message ->
+                _uiState.update { state ->
+                    state.copy(
+                        mqttState = state.mqttState.copy(
+                            helpMessages = state.mqttState.helpMessages + "\n" + message
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    // Publish debug message to MQTT docentbot/debug topic
+    fun publishDebugToMqtt(message: String) {
+        mqttManager.publishDebug(message)
     }
 
     fun showPasswordDialog() {
@@ -410,6 +697,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        // Also load saved map name and its zones
+        val savedMapName = prefs.getString("current_map_name", null)
+        if (!savedMapName.isNullOrBlank()) {
+            _uiState.update { state ->
+                state.copy(currentMapName = savedMapName)
+            }
+            loadZonesForMap(savedMapName)
+        }
     }
 
     // Docent text management
@@ -431,6 +726,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setShowBanner(show: Boolean) {
+        _uiState.update { state ->
+            state.copy(showBanner = show)
+        }
+    }
+
     fun setUsePassword(use: Boolean) {
         _uiState.update { state ->
             state.copy(usePassword = use)
@@ -449,6 +750,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .putString("docent_message", state.currentMessage)
             .putString("docent_banner", state.bannerText)
             .putBoolean("docent_show_message_box", state.showMessageBox)
+            .putBoolean("docent_show_banner", state.showBanner)
             .putBoolean("docent_use_password", state.usePassword)
             .putString("docent_admin_password", state.adminPassword)
             .apply()
@@ -457,7 +759,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadDocentTextFromStorage() {
         val savedMessage = prefs.getString("docent_message", null)
         val savedBanner = prefs.getString("docent_banner", null)
-        val savedShowMessageBox = prefs.getBoolean("docent_show_message_box", true)
+        val savedShowMessageBox = prefs.getBoolean("docent_show_message_box", false)
+        val savedShowBanner = prefs.getBoolean("docent_show_banner", false)
         val savedUsePassword = prefs.getBoolean("docent_use_password", false)
         val savedAdminPassword = prefs.getString("docent_admin_password", "q1")
         _uiState.update { state ->
@@ -465,6 +768,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 currentMessage = savedMessage ?: state.currentMessage,
                 bannerText = savedBanner ?: state.bannerText,
                 showMessageBox = savedShowMessageBox,
+                showBanner = savedShowBanner,
                 usePassword = savedUsePassword,
                 adminPassword = savedAdminPassword ?: "q1"
             )
@@ -678,6 +982,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (result.isSuccess) {
                 getMapList()
                 loadMapImage()
+                // Save current map name and load zones for this map
+                prefs.edit().putString("current_map_name", mapName).apply()
+                loadZonesForMap(mapName)
             }
         }
     }
@@ -1632,6 +1939,398 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    // ==================== Redline (Virtual Wall) Management ====================
+
+    fun loadRedlineMapAndPoints() {
+        viewModelScope.launch {
+            val ip = _uiState.value.httpState.ipAddress
+            _uiState.update { state ->
+                state.copy(
+                    redlineState = state.redlineState.copy(
+                        isLoadingMap = true,
+                        isLoadingPoints = true
+                    )
+                )
+            }
+            appendRedlineDebugLog("Loading map and points...")
+
+            // Load map image
+            val mapResult = httpApiManager.getRealtimeMap(ip)
+            mapResult.fold(
+                onSuccess = { bytes ->
+                    // Parse map metadata
+                    val mapDataResult = httpApiManager.getMapData(ip)
+                    var resolution = 0.05
+                    var originX = 0.0
+                    var originY = 0.0
+                    var width = 0
+                    var height = 0
+
+                    mapDataResult.fold(
+                        onSuccess = { json ->
+                            try {
+                                val obj = gson.fromJson(json, JsonObject::class.java)
+                                resolution = obj.get("resolution")?.asDouble ?: 0.05
+                                originX = obj.get("origin_x")?.asDouble ?: 0.0
+                                originY = obj.get("origin_y")?.asDouble ?: 0.0
+                                width = obj.get("width")?.asInt ?: 0
+                                height = obj.get("height")?.asInt ?: 0
+                                appendRedlineDebugLog("Map: ${width}x${height}, res=$resolution")
+                            } catch (e: Exception) {
+                                appendRedlineDebugLog("Map parse error: ${e.message}")
+                            }
+                        },
+                        onFailure = { e ->
+                            appendRedlineDebugLog("Map metadata error: ${e.message}")
+                        }
+                    )
+
+                    _uiState.update { state ->
+                        state.copy(
+                            redlineState = state.redlineState.copy(
+                                mapBytes = bytes,
+                                mapWidth = width,
+                                mapHeight = height,
+                                resolution = resolution,
+                                originX = originX,
+                                originY = originY,
+                                isLoadingMap = false
+                            )
+                        )
+                    }
+                    appendRedlineDebugLog("Map loaded: ${bytes.size} bytes")
+                },
+                onFailure = { e ->
+                    _uiState.update { state ->
+                        state.copy(
+                            redlineState = state.redlineState.copy(isLoadingMap = false)
+                        )
+                    }
+                    appendRedlineDebugLog("Map load error: ${e.message}")
+                }
+            )
+
+            // Load points
+            val posResult = httpApiManager.getPositions(ip)
+            posResult.fold(
+                onSuccess = { json ->
+                    try {
+                        val obj = gson.fromJson(json, JsonObject::class.java)
+                        val positionsArray = obj.getAsJsonArray("positions") ?: JsonArray()
+                        val points = positionsArray.mapNotNull { elem ->
+                            val posObj = elem.asJsonObject
+                            val name = posObj.get("name")?.asString ?: return@mapNotNull null
+                            val type = posObj.get("type")?.asString ?: "normal"
+                            val pose = posObj.getAsJsonObject("pose") ?: return@mapNotNull null
+                            val x = pose.get("x")?.asDouble ?: 0.0
+                            val y = pose.get("y")?.asDouble ?: 0.0
+                            val theta = pose.get("theta")?.asDouble ?: 0.0
+                            PointInfo(name = name, type = type, x = x, y = y, theta = theta)
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                redlineState = state.redlineState.copy(
+                                    points = points,
+                                    isLoadingPoints = false
+                                )
+                            )
+                        }
+                        appendRedlineDebugLog("Loaded ${points.size} points")
+                    } catch (e: Exception) {
+                        _uiState.update { state ->
+                            state.copy(
+                                redlineState = state.redlineState.copy(isLoadingPoints = false)
+                            )
+                        }
+                        appendRedlineDebugLog("Points parse error: ${e.message}")
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update { state ->
+                        state.copy(
+                            redlineState = state.redlineState.copy(isLoadingPoints = false)
+                        )
+                    }
+                    appendRedlineDebugLog("Points load error: ${e.message}")
+                }
+            )
+        }
+    }
+
+    fun loadRedlines() {
+        viewModelScope.launch {
+            val ip = _uiState.value.httpState.ipAddress
+            _uiState.update { state ->
+                state.copy(
+                    redlineState = state.redlineState.copy(isLoadingRedlines = true)
+                )
+            }
+            appendRedlineDebugLog("Loading virtual walls...")
+
+            val result = httpApiManager.getRestrictLayer(ip)
+            result.fold(
+                onSuccess = { json ->
+                    try {
+                        val arr = gson.fromJson(json, JsonArray::class.java)
+                        val redlines = arr.mapIndexedNotNull { index, elem ->
+                            val pointArr = elem.asJsonArray
+                            if (pointArr.size() >= 2) {
+                                val p1 = pointArr[0].asJsonArray
+                                val p2 = pointArr[1].asJsonArray
+                                if (p1.size() >= 2 && p2.size() >= 2) {
+                                    RedlineInfo(
+                                        id = "redline_$index",
+                                        point1 = RedlinePoint(p1[0].asDouble, p1[1].asDouble),
+                                        point2 = RedlinePoint(p2[0].asDouble, p2[1].asDouble)
+                                    )
+                                } else null
+                            } else null
+                        }
+                        _uiState.update { state ->
+                            state.copy(
+                                redlineState = state.redlineState.copy(
+                                    redlines = redlines,
+                                    isLoadingRedlines = false
+                                )
+                            )
+                        }
+                        appendRedlineDebugLog("Loaded ${redlines.size} virtual walls")
+                    } catch (e: Exception) {
+                        _uiState.update { state ->
+                            state.copy(
+                                redlineState = state.redlineState.copy(isLoadingRedlines = false)
+                            )
+                        }
+                        appendRedlineDebugLog("Parse error: ${e.message}")
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update { state ->
+                        state.copy(
+                            redlineState = state.redlineState.copy(isLoadingRedlines = false)
+                        )
+                    }
+                    appendRedlineDebugLog("Load error: ${e.message}")
+                }
+            )
+        }
+    }
+
+    fun startRedlinePoseTracking() {
+        if (redlinePoseTrackingJob?.isActive == true) return
+
+        _uiState.update { state ->
+            state.copy(
+                redlineState = state.redlineState.copy(isTrackingPose = true)
+            )
+        }
+        appendRedlineDebugLog("Started pose tracking")
+
+        redlinePoseTrackingJob = viewModelScope.launch {
+            while (true) {
+                fetchRedlineCurrentPose()
+                delay(500) // Update every 500ms
+            }
+        }
+    }
+
+    fun stopRedlinePoseTracking() {
+        redlinePoseTrackingJob?.cancel()
+        redlinePoseTrackingJob = null
+        _uiState.update { state ->
+            state.copy(
+                redlineState = state.redlineState.copy(isTrackingPose = false)
+            )
+        }
+        appendRedlineDebugLog("Stopped pose tracking")
+    }
+
+    private var redlinePoseLogCounter = 0
+
+    private suspend fun fetchRedlineCurrentPose() {
+        val ip = _uiState.value.httpState.ipAddress
+        val result = httpApiManager.getPose(ip)
+        result.fold(
+            onSuccess = { json ->
+                try {
+                    val obj = gson.fromJson(json, JsonObject::class.java)
+                    val x = obj.get("x")?.asDouble ?: 0.0
+                    val y = obj.get("y")?.asDouble ?: 0.0
+                    val theta = obj.get("theta")?.asDouble ?: 0.0
+                    _uiState.update { state ->
+                        state.copy(
+                            redlineState = state.redlineState.copy(
+                                currentX = x,
+                                currentY = y,
+                                currentTheta = theta
+                            )
+                        )
+                    }
+                    redlinePoseLogCounter++
+                    if (redlinePoseLogCounter % 20 == 0) {
+                        appendRedlineDebugLog("Pose: (${"%.2f".format(x)}, ${"%.2f".format(y)}, θ=${"%.2f".format(theta)})")
+                    }
+                } catch (e: Exception) {
+                    appendRedlineDebugLog("Pose parse error: ${e.message}")
+                }
+            },
+            onFailure = { e ->
+                appendRedlineDebugLog("Pose fetch error: ${e.message}")
+            }
+        )
+    }
+
+    fun setRedlineEditing(isEditing: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                redlineState = state.redlineState.copy(
+                    isEditing = isEditing,
+                    editPoint1Name = if (isEditing) state.redlineState.editPoint1Name else null,
+                    editPoint2Name = if (isEditing) state.redlineState.editPoint2Name else null
+                )
+            )
+        }
+    }
+
+    fun setRedlinePoint1(pointName: String?) {
+        _uiState.update { state ->
+            state.copy(
+                redlineState = state.redlineState.copy(editPoint1Name = pointName)
+            )
+        }
+    }
+
+    fun setRedlinePoint2(pointName: String?) {
+        _uiState.update { state ->
+            state.copy(
+                redlineState = state.redlineState.copy(editPoint2Name = pointName)
+            )
+        }
+    }
+
+    fun saveRedline() {
+        viewModelScope.launch {
+            val state = _uiState.value.redlineState
+            val point1Name = state.editPoint1Name ?: return@launch
+            val point2Name = state.editPoint2Name ?: return@launch
+
+            val point1 = state.points.find { it.name == point1Name } ?: return@launch
+            val point2 = state.points.find { it.name == point2Name } ?: return@launch
+
+            _uiState.update { s ->
+                s.copy(
+                    redlineState = s.redlineState.copy(isSavingRedline = true)
+                )
+            }
+            appendRedlineDebugLog("Saving virtual wall: $point1Name -> $point2Name")
+
+            // Get existing redlines and add new one
+            val existingRedlines = state.redlines
+            val newRedline = RedlineInfo(
+                id = "redline_${System.currentTimeMillis()}",
+                point1 = RedlinePoint(point1.x, point1.y),
+                point2 = RedlinePoint(point2.x, point2.y)
+            )
+            val allRedlines = existingRedlines + newRedline
+
+            // Convert to API format
+            val waypoints = allRedlines.map { r ->
+                Pair(Pair(r.point1.x, r.point1.y), Pair(r.point2.x, r.point2.y))
+            }
+
+            val ip = _uiState.value.httpState.ipAddress
+            val result = httpApiManager.updateRestrictLayer(ip, waypoints)
+            result.fold(
+                onSuccess = { response ->
+                    _uiState.update { s ->
+                        s.copy(
+                            redlineState = s.redlineState.copy(
+                                redlines = allRedlines,
+                                isSavingRedline = false,
+                                isEditing = false,
+                                editPoint1Name = null,
+                                editPoint2Name = null
+                            )
+                        )
+                    }
+                    appendRedlineDebugLog("Virtual wall saved: $response")
+                },
+                onFailure = { e ->
+                    _uiState.update { s ->
+                        s.copy(
+                            redlineState = s.redlineState.copy(isSavingRedline = false)
+                        )
+                    }
+                    appendRedlineDebugLog("Save error: ${e.message}")
+                }
+            )
+        }
+    }
+
+    fun deleteRedline(redlineId: String) {
+        viewModelScope.launch {
+            val state = _uiState.value.redlineState
+            val remainingRedlines = state.redlines.filter { it.id != redlineId }
+
+            _uiState.update { s ->
+                s.copy(
+                    redlineState = s.redlineState.copy(isSavingRedline = true)
+                )
+            }
+            appendRedlineDebugLog("Deleting virtual wall: $redlineId")
+
+            // Convert to API format
+            val waypoints = remainingRedlines.map { r ->
+                Pair(Pair(r.point1.x, r.point1.y), Pair(r.point2.x, r.point2.y))
+            }
+
+            val ip = _uiState.value.httpState.ipAddress
+            val result = httpApiManager.updateRestrictLayer(ip, waypoints)
+            result.fold(
+                onSuccess = { response ->
+                    _uiState.update { s ->
+                        s.copy(
+                            redlineState = s.redlineState.copy(
+                                redlines = remainingRedlines,
+                                isSavingRedline = false
+                            )
+                        )
+                    }
+                    appendRedlineDebugLog("Virtual wall deleted: $response")
+                },
+                onFailure = { e ->
+                    _uiState.update { s ->
+                        s.copy(
+                            redlineState = s.redlineState.copy(isSavingRedline = false)
+                        )
+                    }
+                    appendRedlineDebugLog("Delete error: ${e.message}")
+                }
+            )
+        }
+    }
+
+    fun clearRedlineDebugLog() {
+        _uiState.update { state ->
+            state.copy(
+                redlineState = state.redlineState.copy(debugLog = "")
+            )
+        }
+    }
+
+    private fun appendRedlineDebugLog(message: String) {
+        val timestamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+            .format(java.util.Date())
+        _uiState.update { state ->
+            val newLog = "[$timestamp] $message\n" + state.redlineState.debugLog
+            state.copy(
+                redlineState = state.redlineState.copy(
+                    debugLog = newLog.take(5000) // Limit log size
+                )
+            )
+        }
+    }
+
     // ==================== Zone Management ====================
 
     fun loadZonePoints() {
@@ -1728,31 +2427,93 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun saveZonesToStorage() {
+        val mapName = _uiState.value.currentMapName
+        if (mapName.isBlank()) return  // Don't save if no map is selected
+
         val zones = _uiState.value.zoneState.zones
         val json = gson.toJson(zones)
-        prefs.edit().putString("zones", json).apply()
+        prefs.edit().putString("map_zones_$mapName", json).apply()
     }
 
     private fun loadZonesFromStorage() {
-        val json = prefs.getString("zones", null)
+        val mapName = _uiState.value.currentMapName
+        if (mapName.isBlank()) {
+            // No map selected, clear zones
+            _uiState.update { state ->
+                state.copy(
+                    zoneState = state.zoneState.copy(zones = emptyList(), currentMapName = "")
+                )
+            }
+            return
+        }
+
+        val json = prefs.getString("map_zones_$mapName", null)
         if (json != null) {
             try {
                 val zonesArray = gson.fromJson(json, Array<ZoneInfo>::class.java)
                 val loadedZones = zonesArray.toList()
-                // Use default zones if stored list is empty
-                if (loadedZones.isNotEmpty()) {
-                    _uiState.update { state ->
-                        state.copy(
-                            zoneState = state.zoneState.copy(zones = loadedZones)
+                _uiState.update { state ->
+                    state.copy(
+                        zoneState = state.zoneState.copy(
+                            zones = loadedZones,
+                            currentMapName = mapName
                         )
-                    }
+                    )
                 }
-                // If empty, keep the default zones from ZoneState initialization
             } catch (e: Exception) {
-                // Ignore parse errors, keep defaults
+                // Parse error, start with default zones for this map
+                _uiState.update { state ->
+                    state.copy(
+                        zoneState = state.zoneState.copy(
+                            zones = defaultZones,
+                            currentMapName = mapName
+                        )
+                    )
+                }
+            }
+        } else {
+            // No saved zones for this map, start with default zones
+            _uiState.update { state ->
+                state.copy(
+                    zoneState = state.zoneState.copy(
+                        zones = defaultZones,
+                        currentMapName = mapName
+                    )
+                )
             }
         }
-        // If json is null, keep the default zones from ZoneState initialization
+    }
+
+    // Load zones for a specific map (called when map is applied)
+    private fun loadZonesForMap(mapName: String) {
+        if (mapName.isBlank()) {
+            _uiState.update { state ->
+                state.copy(
+                    zoneState = state.zoneState.copy(zones = emptyList(), currentMapName = "")
+                )
+            }
+            return
+        }
+
+        val json = prefs.getString("map_zones_$mapName", null)
+        val zones = if (json != null) {
+            try {
+                gson.fromJson(json, Array<ZoneInfo>::class.java).toList()
+            } catch (e: Exception) {
+                defaultZones
+            }
+        } else {
+            defaultZones
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                zoneState = state.zoneState.copy(
+                    zones = zones,
+                    currentMapName = mapName
+                )
+            )
+        }
     }
 
     // Public methods for explicit save/load from UI
@@ -1762,6 +2523,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadZones() {
         loadZonesFromStorage()
+    }
+
+    fun resetZonesToDefaults() {
+        _uiState.update { state ->
+            state.copy(
+                zoneState = state.zoneState.copy(zones = defaultZones)
+            )
+        }
+        saveZonesToStorage()
     }
 
     fun toggleZoneListCollapsed() {
@@ -2140,9 +2910,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val staySeconds = zone.stayTime.coerceIn(10, 1800)
                 appendRouteDebugLog("Zone arrived: ${zone.name} - Staying for ${staySeconds}s")
 
-                // Start speaking if speech text is available
+                // Start speaking/playing audio if speech text or URL is available
                 if (zone.speech.isNotBlank()) {
-                    appendRouteDebugLog("Speaking: ${zone.speech.take(50)}...")
+                    val isUrl = zone.speech.trim().let { it.startsWith("http://") || it.startsWith("https://") }
+                    if (isUrl) {
+                        appendRouteDebugLog("Playing audio: ${zone.speech.take(80)}...")
+                    } else {
+                        appendRouteDebugLog("Speaking: ${zone.speech.take(50)}...")
+                    }
                     speak(zone.speech)
                 }
 
@@ -2646,30 +3421,339 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun speakChatbotResponse(text: String) {
-        appendChatbotDebugLog("speakChatbotResponse called: isTtsReady=$isTtsReady, text=${text.take(30)}...")
-        if (isTtsReady && text.isNotBlank()) {
-            tts?.stop()
-            _uiState.update { state ->
-                state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+        if (text.isBlank()) {
+            appendChatbotDebugLog("speakChatbotResponse: text is blank, skipping")
+            return
+        }
+
+        val chatbotState = _uiState.value.chatbotState
+        appendChatbotDebugLog("speakChatbotResponse: provider=${chatbotState.ttsProvider}, text=${text.take(30)}...")
+
+        // Stop all TTS engines first
+        tts?.stop()
+        googleTts?.stop()
+        samsungTts?.stop()
+        googleCloudTtsManager.stopPlaying()
+
+        when (chatbotState.ttsProvider) {
+            TtsProvider.ANDROID_TTS -> {
+                // Prefer Google TTS engine for better Korean support
+                if (isGoogleTtsReady) {
+                    _uiState.update { state ->
+                        state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                    }
+                    val result = googleTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chatbot_response")
+                    appendChatbotDebugLog("Google TTS speak result: $result")
+                } else if (isTtsReady) {
+                    _uiState.update { state ->
+                        state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                    }
+                    val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chatbot_response")
+                    appendChatbotDebugLog("Default TTS speak result: $result")
+                } else {
+                    appendChatbotDebugLog("No TTS engine ready, cannot speak")
+                }
             }
-            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chatbot_response")
-            appendChatbotDebugLog("TTS speak result: $result")
-        } else {
-            appendChatbotDebugLog("TTS not ready or text blank, cannot speak")
+            TtsProvider.SAMSUNG_TTS -> {
+                if (isSamsungTtsReady) {
+                    _uiState.update { state ->
+                        state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                    }
+                    val result = samsungTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chatbot_response")
+                    appendChatbotDebugLog("Samsung TTS speak result: $result")
+                } else {
+                    appendChatbotDebugLog("Samsung TTS not ready, falling back to Google TTS")
+                    // Fallback to Google TTS
+                    if (isGoogleTtsReady) {
+                        _uiState.update { state ->
+                            state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                        }
+                        googleTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chatbot_response")
+                    } else if (isTtsReady) {
+                        _uiState.update { state ->
+                            state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                        }
+                        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chatbot_response")
+                    }
+                }
+            }
+            TtsProvider.GOOGLE_CLOUD_TTS -> {
+                if (chatbotState.googleCloudApiKey.isBlank()) {
+                    appendChatbotDebugLog("Google Cloud API key not set, falling back to Android TTS")
+                    // Fallback to Android TTS
+                    if (isTtsReady) {
+                        _uiState.update { state ->
+                            state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                        }
+                        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chatbot_response")
+                    }
+                    return
+                }
+
+                // Set up callbacks
+                googleCloudTtsManager.setCallbacks(
+                    onStart = {
+                        _uiState.update { state ->
+                            state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                        }
+                        appendChatbotDebugLog("Google Cloud TTS started speaking")
+                    },
+                    onEnd = {
+                        _uiState.update { state ->
+                            state.copy(chatbotState = state.chatbotState.copy(isSpeaking = false))
+                        }
+                        appendChatbotDebugLog("Google Cloud TTS finished speaking")
+                    },
+                    onError = { error ->
+                        appendChatbotDebugLog("Google Cloud TTS error: $error")
+                    }
+                )
+
+                viewModelScope.launch {
+                    val result = googleCloudTtsManager.synthesizeAndPlay(
+                        text = text,
+                        apiKey = chatbotState.googleCloudApiKey,
+                        voice = chatbotState.selectedVoice,
+                        speakingRate = chatbotState.speakingSpeed,
+                        cacheDir = appContext.cacheDir
+                    )
+                    result.onFailure { e ->
+                        appendChatbotDebugLog("Google Cloud TTS failed: ${e.message}")
+                        // Fallback to Android TTS on error
+                        if (isTtsReady) {
+                            _uiState.update { state ->
+                                state.copy(chatbotState = state.chatbotState.copy(isSpeaking = true))
+                            }
+                            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chatbot_response")
+                        }
+                    }
+                }
+            }
         }
     }
 
     fun stopChatbotSpeaking() {
         tts?.stop()
+        googleTts?.stop()
+        samsungTts?.stop()
+        googleCloudTtsManager.stopPlaying()
         _uiState.update { state ->
             state.copy(chatbotState = state.chatbotState.copy(isSpeaking = false))
         }
+    }
+
+    // TTS Settings functions
+    fun setTtsProvider(provider: TtsProvider) {
+        _uiState.update { state ->
+            state.copy(chatbotState = state.chatbotState.copy(ttsProvider = provider))
+        }
+        saveTtsSettings()
+        appendChatbotDebugLog("TTS provider set to: ${provider.displayName}")
+    }
+
+    fun setGoogleCloudApiKey(apiKey: String) {
+        _uiState.update { state ->
+            state.copy(chatbotState = state.chatbotState.copy(googleCloudApiKey = apiKey))
+        }
+        saveTtsSettings()
+        appendChatbotDebugLog("Google Cloud API key saved")
+    }
+
+    fun setTtsVoice(voice: GoogleTtsVoice) {
+        _uiState.update { state ->
+            state.copy(chatbotState = state.chatbotState.copy(selectedVoice = voice))
+        }
+        saveTtsSettings()
+        appendChatbotDebugLog("TTS voice set to: ${voice.displayName}")
+    }
+
+    fun setTtsSpeakingSpeed(speed: Float) {
+        val clampedSpeed = speed.coerceIn(0.5f, 2.0f)
+        _uiState.update { state ->
+            state.copy(chatbotState = state.chatbotState.copy(speakingSpeed = clampedSpeed))
+        }
+        saveTtsSettings()
+        appendChatbotDebugLog("TTS speaking speed set to: $clampedSpeed")
+    }
+
+    private fun saveTtsSettings() {
+        val state = _uiState.value.chatbotState
+        prefs.edit()
+            .putString("tts_provider", state.ttsProvider.name)
+            .putString("google_cloud_api_key", state.googleCloudApiKey)
+            .putString("tts_voice", state.selectedVoice.name)
+            .putFloat("tts_speaking_speed", state.speakingSpeed)
+            .apply()
+    }
+
+    private fun loadTtsSettings() {
+        val providerName = prefs.getString("tts_provider", TtsProvider.ANDROID_TTS.name)
+        val provider = try {
+            TtsProvider.valueOf(providerName ?: TtsProvider.ANDROID_TTS.name)
+        } catch (e: Exception) {
+            TtsProvider.ANDROID_TTS
+        }
+
+        val voiceName = prefs.getString("tts_voice", GoogleTtsVoice.KO_WAVENET_A.name)
+        val voice = try {
+            GoogleTtsVoice.valueOf(voiceName ?: GoogleTtsVoice.KO_WAVENET_A.name)
+        } catch (e: Exception) {
+            GoogleTtsVoice.KO_WAVENET_A
+        }
+
+        val apiKey = prefs.getString("google_cloud_api_key", "") ?: ""
+        val speed = prefs.getFloat("tts_speaking_speed", 1.0f)
+
+        _uiState.update { state ->
+            state.copy(chatbotState = state.chatbotState.copy(
+                ttsProvider = provider,
+                googleCloudApiKey = apiKey,
+                selectedVoice = voice,
+                speakingSpeed = speed
+            ))
+        }
+    }
+
+    // Test TTS function for preview
+    fun testTts(text: String = "안녕하세요, 저는 서희봇이에요. 음성 테스트입니다.") {
+        speakChatbotResponse(text)
     }
 
     // Send a text message directly (for testing in dashboard)
     fun sendChatMessage(message: String) {
         if (message.isBlank()) return
         processUserMessage(message)
+    }
+
+    // ========== OTA Update Functions ==========
+
+    // Get current app version from package info
+    private fun getCurrentVersionName(): String {
+        return try {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: "1.0"
+        } catch (e: Exception) {
+            "1.0"
+        }
+    }
+
+    // GitHub PAT stored in prefs (set in Comm tab or from CLAUDE.md)
+    private fun getGithubPat(): String? {
+        return prefs.getString("github_pat", null)
+    }
+
+    fun setGithubPat(pat: String) {
+        prefs.edit().putString("github_pat", pat).apply()
+    }
+
+    /**
+     * Check for app updates from GitHub Releases
+     */
+    fun checkForUpdate() {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(updateState = state.updateState.copy(
+                    isChecking = true,
+                    error = null
+                ))
+            }
+
+            val currentVersion = getCurrentVersionName()
+            val result = updateManager.checkForUpdate(currentVersion, getGithubPat())
+
+            result.fold(
+                onSuccess = { info ->
+                    _uiState.update { state ->
+                        state.copy(updateState = UpdateState(
+                            isChecking = false,
+                            hasUpdate = info.hasUpdate,
+                            currentVersion = info.currentVersion,
+                            latestVersion = info.latestVersion,
+                            releaseNotes = info.releaseNotes,
+                            downloadUrl = info.downloadUrl,
+                            apkSize = info.apkSize,
+                            lastChecked = System.currentTimeMillis()
+                        ))
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update { state ->
+                        state.copy(updateState = state.updateState.copy(
+                            isChecking = false,
+                            error = e.message,
+                            currentVersion = currentVersion,
+                            lastChecked = System.currentTimeMillis()
+                        ))
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Download the update APK
+     */
+    fun downloadUpdate() {
+        val downloadUrl = _uiState.value.updateState.downloadUrl ?: return
+
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(updateState = state.updateState.copy(
+                    isDownloading = true,
+                    downloadProgress = 0,
+                    error = null
+                ))
+            }
+
+            val result = updateManager.downloadApk(downloadUrl, getGithubPat()) { progress ->
+                _uiState.update { state ->
+                    state.copy(updateState = state.updateState.copy(downloadProgress = progress))
+                }
+            }
+
+            result.fold(
+                onSuccess = { apkFile ->
+                    _uiState.update { state ->
+                        state.copy(updateState = state.updateState.copy(
+                            isDownloading = false,
+                            downloadProgress = 100
+                        ))
+                    }
+                    // Auto-trigger install
+                    installUpdate(apkFile)
+                },
+                onFailure = { e ->
+                    _uiState.update { state ->
+                        state.copy(updateState = state.updateState.copy(
+                            isDownloading = false,
+                            error = "Download failed: ${e.message}"
+                        ))
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Install the downloaded APK
+     */
+    private fun installUpdate(apkFile: java.io.File) {
+        val result = updateManager.installApk(apkFile)
+        result.onFailure { e ->
+            _uiState.update { state ->
+                state.copy(updateState = state.updateState.copy(
+                    error = "Install failed: ${e.message}"
+                ))
+            }
+        }
+    }
+
+    /**
+     * Clear update error state
+     */
+    fun clearUpdateError() {
+        _uiState.update { state ->
+            state.copy(updateState = state.updateState.copy(error = null))
+        }
     }
 
     override fun onCleared() {
@@ -2684,5 +3768,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        googleTts?.stop()
+        googleTts?.shutdown()
+        googleTts = null
+        samsungTts?.stop()
+        samsungTts?.shutdown()
+        samsungTts = null
+        googleCloudTtsManager.stopPlaying()
     }
 }
